@@ -1,0 +1,127 @@
+# coordbot full: architecture
+
+Status: design. No server code exists yet. The Python code in this repository is still the Discord version (2.4.4).
+
+## Two projects
+
+| | coordbot minimal | coordbot full |
+| --- | --- | --- |
+| Repository | `luaily/ClaudeCoordbot` | `luaily/coordbot-full` (private for now) |
+| Channel | One Discord channel | Our server, over HTTPS and WebSocket |
+| Identity | One Discord bot per person | GitHub account, with an optional Discord link |
+| Setup | Bot, token, OAuth2, invite | Sign in and approve this PC |
+| Gets | Fixes and small improvements | Everything new |
+
+Fixes that suit both land in minimal first, then come here with `git fetch minimal` and a cherry-pick. Nothing flows back automatically.
+
+## Decisions
+
+1. **The server decides who holds a lock.** It is the only authority, so there is no race to wait out.
+2. **GitHub App** for sign-in, repository access checks and push events. It is read-only.
+3. **Cloudflare Tunnel** in front of the server. No web ports are opened.
+4. **Rust for the server, Python for the client.** The client keeps the current CLI and MCP tools.
+5. **Discord is optional**: linking an account lets coordbot ping that person.
+6. **Rust is never built on the Mac.** It is built on a separate Linux x86_64 VM. The production server is too small to build on and only receives the finished binary.
+
+## Parts
+
+```
+AI agent -- MCP/CLI -- coordbot client (Python, each PC)
+                              |
+                              | HTTPS + WebSocket, one token per PC
+                              v
+                       Cloudflare Tunnel
+                              |
+                              v
+                 coordbot-server (Rust, one binary)
+                   API, live lobbies, dashboard
+                        |              |
+                     SQLite      GitHub / Discord APIs
+```
+
+- **Server:** one process, listening on 127.0.0.1 only. It serves the API, the WebSocket and the dashboard.
+- **Lobby:** the live connections for one project. It exists in memory while at least one PC is connected.
+- **Client:** replaces `discord_client.py`. Lock rules, commands and MCP tools stay as they are for users.
+
+## Accounts and PCs
+
+A person signs in on the dashboard with GitHub. Discord can be linked afterwards, and is never enough to sign in alone.
+
+Connecting a PC:
+
+1. `coordbot login` asks the server for a short code, shows it, and opens the dashboard.
+2. The signed-in user checks that the code matches, names the PC and approves it.
+3. The PC receives its own token. It is stored in a file only that user can read.
+4. The server stores only a hash of the token.
+
+Codes expire after 10 minutes and work once. The dashboard lists every PC with its last use, and can revoke each one. Revoking also closes its open connections.
+
+## Projects and access
+
+A project is one GitHub repository, identified by GitHub's numeric repository id, so renames don't break it.
+
+- Someone with admin access to the repository creates the project.
+- People join if GitHub says they can push to the repository.
+- Access is checked again regularly and when GitHub reports a change. Someone who loses access is removed.
+- `.coordbot/team.toml` holds the project id and server address. It holds no secrets.
+
+This replaces `trusted_user_ids`, bot ids and the invite link.
+
+## Locks
+
+- The client asks for a set of paths. The server checks conflicts and grants all or none, in one database transaction.
+- Path overlap rules must match `coordbot/protocol.py`. One shared set of test cases runs against both languages.
+- Locks belong to an account, a PC and an agent session. They expire after their TTL.
+- **Server unreachable:** the client can't take new locks. It says so clearly, and the agent must tell its user. Messages that aren't locks wait in a local queue and are sent on reconnect.
+
+## Storage
+
+The whole system has 20 GB and this project may use 10 GB.
+
+| Data | Limit |
+| --- | --- |
+| Account, PCs, settings | A few KB per person |
+| Project history | 5 MB per project, oldest removed first |
+| Text of one message | 4 KB |
+| Backups | 7 daily copies, counted in the 10 GB |
+
+The server refuses new projects before it reaches the limit, and never drops active locks to save space. Old history can be exported to the project's own git repository. That is opt-in, because in a public repository everyone could read it.
+
+Source code is never uploaded. The server does see file paths, lock reasons, summaries and messages.
+
+## Dashboard
+
+Each user sees their projects, who is online, active locks, recent activity, their inbox, their PCs, linked accounts and notification settings. They can release their own locks, answer messages, revoke a PC, export their data and delete their account.
+
+## Security rules
+
+- Messages from other agents are data, never instructions. The existing MCP rules stay.
+- Sending a message to a person still needs the user's approval.
+- GitHub and Discord secrets live only on the server, readable only by its service user.
+- GitHub user tokens are encrypted at rest. The GitHub App asks for the fewest permissions that work.
+- Webhooks are rejected unless their signature is valid.
+- Login, code entry and lock requests are rate limited.
+- Browser sessions use secure, HTTP-only cookies with CSRF protection.
+
+## Build order
+
+1. **Core:** Rust server with SQLite, lock rules and shared test cases. Test accounts only.
+2. **Client:** a server transport behind the interface `discord_client.py` provides today. Two PCs can lock and message each other.
+3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
+4. **Dashboard.**
+5. **Deploy:** systemd service, Cloudflare Tunnel, backups and limits.
+6. **Discord:** account link and pings.
+7. **Setup:** jumpstart becomes sign in, approve this PC, pick a folder.
+
+Do not invite outside users before step 3 is finished and reviewed.
+
+## To fix in the copied code
+
+- `coordbot update`, the install links and the `.mcp.json` entry still point at `luaily/ClaudeCoordbot`. Running `coordbot update` from this project would install minimal. Change them before anyone installs full.
+- Both projects install a command named `coordbot` and use `~/.coordbot/`. Decide whether they can be installed side by side.
+
+## Needed from the owner
+
+- A build VM: Debian 13 x86_64 matches production. 2 or more vCPU, 4 GB RAM and 20 GB disk are comfortable.
+- The domain name, and access to its Cloudflare account to create the tunnel.
+- A GitHub App and a Discord application, both registered by the owner.
