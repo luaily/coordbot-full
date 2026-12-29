@@ -7,9 +7,11 @@ MCP server: its stdin is the MCP channel.
 from __future__ import annotations
 
 import os
+import select
 import shutil
 import subprocess
 import sys
+import threading
 import webbrowser
 
 from . import ui
@@ -22,11 +24,14 @@ def interactive() -> bool:
         return False
 
 
-def read_key() -> str:
-    """One key press, without Enter. Ctrl+C still raises KeyboardInterrupt."""
+def read_key(stop: threading.Event | None = None) -> str:
+    """One key press, without Enter. Ctrl+C still raises KeyboardInterrupt. Gives up ("") once `stop` is set."""
     if os.name == "nt":
         import msvcrt
 
+        while stop is not None and not msvcrt.kbhit():
+            if stop.wait(0.1):
+                return ""
         ch = msvcrt.getwch()
         if ch in ("\x00", "\xe0"):  # arrows and function keys come as two codes
             msvcrt.getwch()
@@ -40,7 +45,12 @@ def read_key() -> str:
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     try:
-        tty.setcbreak(fd)  # keeps Ctrl+C working
+        tty.setcbreak(fd, termios.TCSADRAIN)  # keeps Ctrl+C working, and keys already typed
+        while stop is not None and not select.select([fd], [], [], 0.1)[0]:
+            if stop.is_set():
+                return ""
+        if stop is not None:  # not through sys.stdin: it would buffer a second key where select can't see it
+            return os.read(fd, 1).decode(errors="ignore")
         return sys.stdin.read(1)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
@@ -71,14 +81,15 @@ def _copied(text: str) -> None:
         print(ui.warn("Couldn't reach the clipboard here: select the text above and copy it."))
 
 
-def offer_link(url: str) -> bool:
-    """Print the link, then wait: C copies, Enter opens it in the browser, S skips. True if opened."""
+def offer_link(url: str, stop: threading.Event | None = None) -> bool:
+    """Print the link, then wait: C copies, Enter opens it in the browser, S skips. True if opened.
+    Setting `stop` (from another thread) ends the wait: the person did it without pressing a key."""
     print("  " + ui.value(url))
     if not interactive():
         return False
     print(ui.dim("  [C] copy   [Enter] open in browser   [S] skip"))
-    while True:
-        key = read_key().lower()
+    while stop is None or not stop.is_set():
+        key = (read_key(stop) if stop else read_key()).lower()
         if key == "c":
             _copied(url)
         elif key in ("\r", "\n"):
@@ -90,6 +101,7 @@ def offer_link(url: str) -> bool:
             return True
         elif key in ("s", "\x1b"):
             return False
+    return False
 
 
 def offer_copy(text: str, done: str = "continue") -> None:

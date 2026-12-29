@@ -14,6 +14,7 @@ import platform
 import re
 import secrets
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,23 @@ def _agent_name(given: str | None, saved: str) -> str:
     return name
 
 
+async def _approved(api: ServerApi, seconds: float) -> None:
+    """Returns once a person approved this PC."""
+    for _ in range(int(seconds / POLL_S) + 5):
+        await asyncio.sleep(POLL_S)
+        try:
+            _, answer = await api.call("POST", "/v1/connect/poll", {})
+        except ServerProblem as exc:
+            if exc.unreachable:
+                continue
+            raise
+        if answer["status"] == "approved":
+            return
+        if answer["status"] != "pending":
+            break
+    raise Stop("This PC wasn't approved: the code was refused or ran out. Run `coordbot connect` again.")
+
+
 async def _pair(url: str, pc_name: str) -> str:
     """Ask for access and wait until a person approves it. Returns the working token."""
     token = "cbpc_" + secrets.token_hex(32)
@@ -68,21 +86,16 @@ async def _pair(url: str, pc_name: str) -> str:
         code = _clean(started["code"], 20)
         print(ui.header("Approve this PC"))
         print(f"Open {url}, sign in with GitHub, and type this code:\n\n    {ui.style(code, 'bold')}\n")
-        await asyncio.to_thread(offer_link, url)  # our own address, not one the server sends
-        print(ui.info("Waiting for you to approve it (Ctrl+C to stop)..."))
-        for _ in range(int(started["expires_in"] / POLL_S) + 5):
-            await asyncio.sleep(POLL_S)
-            try:
-                _, answer = await api.call("POST", "/v1/connect/poll", {})
-            except ServerProblem as exc:
-                if exc.unreachable:
-                    continue
-                raise
-            if answer["status"] == "approved":
-                return token
-            if answer["status"] != "pending":
-                break
-        raise Stop("This PC wasn't approved: the code was refused or ran out. Run `coordbot connect` again.")
+        print(ui.info("Waiting for you to approve it there (Ctrl+C to stop)."))
+        stop = threading.Event()
+        # The link is our own address, not one the server sends. Its keys work while we wait.
+        keys = asyncio.create_task(asyncio.to_thread(offer_link, url, stop))
+        try:
+            await _approved(api, started["expires_in"])
+        finally:
+            stop.set()
+            await keys
+        return token
     finally:
         await api.close()
 

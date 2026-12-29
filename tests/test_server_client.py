@@ -6,15 +6,19 @@ set COORDBOT_TEST_SERVER to JSON: {"url": ..., "project": 1, "alice": [pc_id, to
 import asyncio
 import json
 import os
+import signal
 import stat
 import subprocess
+import sys
+import threading
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from fake_server import FakeServer
 
-from coordbot import cli, connect
+from coordbot import cli, connect, links
 from coordbot.config import ConfigError, load_config, parse_team, save_server, server_url
 from coordbot.db import Database
 from coordbot.server_client import ServerProblem, ServerSession
@@ -352,6 +356,71 @@ def test_connect_with_a_code_sets_up_pc_and_folder(server, folder, tmp_path, cap
     server.polls = 0
     assert connect.run_connect(None, config) == 0  # again: nothing to approve
     assert server.polls == 0 and "you're ready" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a Unix terminal")
+@pytest.mark.parametrize("how", ["approved", "ctrl-c"])
+def test_connect_in_a_real_terminal_needs_no_key(server, folder, tmp_path, how):
+    """Approving in the browser is enough, and Ctrl+C works while it waits."""
+    import pty
+    import termios
+
+    if how == "ctrl-c":
+        server.polls = -1000  # never approved
+    ours, theirs = pty.openpty()
+    before = termios.tcgetattr(theirs)
+    env = {**os.environ, "HOME": str(tmp_path / "home"), "PYTHONPATH": str(Path(connect.__file__).parent.parent),
+           "TERM": "xterm"}
+    env.pop("COORDBOT_AGENT", None)
+    p = subprocess.Popen([sys.executable, "-m", "coordbot", "connect", server.url, "--agent-name", "ally"], env=env,
+                         stdin=theirs, stdout=theirs, stderr=theirs, start_new_session=True,
+                         # a test run in the background ignores Ctrl+C, and would pass that on
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
+    seen = bytearray()
+
+    def read_screen():  # a terminal nobody reads blocks the program on macOS
+        while b"<end>" not in seen:
+            seen.extend(os.read(ours, 4096))
+
+    screen = threading.Thread(target=read_screen, daemon=True)
+    screen.start()
+    try:
+        if how == "ctrl-c":
+            end = time.monotonic() + 10
+            while server.polls < -999 and time.monotonic() < end:
+                time.sleep(0.05)
+            p.send_signal(signal.SIGINT)
+        code = p.wait(timeout=15)
+    finally:
+        p.kill()
+        os.write(theirs, b"<end>")
+        screen.join(5)
+    out = seen.decode()
+    assert "[C] copy" in out and "Traceback" not in out
+    assert code == (0 if how == "approved" else 1), out
+    assert ("Connected to" in out) == (how == "approved")
+    shown = termios.ECHO | termios.ICANON
+    assert termios.tcgetattr(theirs)[3] & shown == before[3] & shown  # typing is visible again
+    os.close(ours), os.close(theirs)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a Unix terminal")
+def test_quick_keys_are_all_seen_while_waiting(monkeypatch):
+    import pty
+
+    ours, theirs = pty.openpty()
+    with os.fdopen(theirs, "r") as stdin:
+        monkeypatch.setattr("sys.stdin", stdin)
+        stop, keys = threading.Event(), []
+        reader = threading.Thread(target=lambda: keys.extend(links.read_key(stop) for _ in range(2)), daemon=True)
+        reader.start()
+        time.sleep(0.3)
+        os.write(ours, b"xs")
+        reader.join(3)
+        stop.set()
+        reader.join(3)
+    os.close(ours)
+    assert keys == ["x", "s"]
 
 
 def test_connect_refused_saves_nothing(server, folder, tmp_path, capsys):
