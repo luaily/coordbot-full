@@ -31,3 +31,50 @@
   setInterval(look, 5000);
   document.addEventListener("visibilitychange", look);
 })();
+
+// The public page: plays the sample once it is in view, and lets people stop all movement.
+(() => {
+  const demo = document.getElementById("demo");
+  if (!demo || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const posts = [...demo.querySelectorAll(".feed li")], locks = [...demo.querySelectorAll("[data-from]")];
+  const again = document.getElementById("again"), still = document.getElementById("still");
+  let timer = 0;
+
+  function show(step) { // how many messages have been posted
+    posts.forEach((post, i) => post.classList.toggle("said", i < step));
+    for (const lock of locks) {
+      lock.hidden = step < +lock.dataset.from || step >= +(lock.dataset.to || Infinity);
+    }
+  }
+  function finish() {
+    clearInterval(timer);
+    show(posts.length);
+    demo.classList.remove("playing");
+  }
+  function play() {
+    clearInterval(timer);
+    demo.classList.add("playing");
+    let step = 0;
+    show(step);
+    timer = setInterval(() => (step < posts.length ? show(++step) : finish()), 1700);
+  }
+  const start = new IntersectionObserver((seen) => {
+    if (!seen.some((s) => s.isIntersecting)) return;
+    start.disconnect();
+    if (!document.body.classList.contains("paused")) play();
+  }, { threshold: 0.25 });
+  start.observe(demo);
+
+  const away = new IntersectionObserver((seen) => {
+    for (const s of seen) s.target.classList.toggle("away", !s.isIntersecting);
+  });
+  document.querySelectorAll(".lines").forEach((drawing) => away.observe(drawing));
+
+  again.addEventListener("click", play);
+  still.addEventListener("click", () => {
+    const paused = document.body.classList.toggle("paused");
+    still.textContent = paused ? "Resume motion" : "Pause motion";
+    if (paused) finish();
+  });
+  again.hidden = still.hidden = false;
+})();
