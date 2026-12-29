@@ -676,9 +676,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("jumpstart", "guided setup: bot, token, Discord account, working directory and .coordbot, invite (interactive)")
     add("setup", "create your personal config (~/.coordbot/config.toml) and open it")
-    s = add("connect", "connect this PC to a coordbot server (asks for its token)")
+    s = add("connect", "connect this PC and this project folder to a coordbot server")
     s.add_argument("url", nargs="?", help="https address (default: the one in this project's team.toml)")
     s.add_argument("--agent-name", help="your agent's name (default: the one in your settings)")
+    s.add_argument("--pc-name", help="how this PC is listed on the website (default: its own name)")
+    s.add_argument("--token", action="store_true", help="paste a token instead of signing in (test servers)")
     s = add("update", "update coordbot to the latest version")
     s.add_argument("--check", action="store_true", help="only report whether a newer version exists")
     s.add_argument("--force", action="store_true", help="reinstall even if you are up to date")
@@ -898,7 +900,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "connect":
         from .connect import run_connect
 
-        return run_connect(args.url, args.config, args.project, args.agent_name)
+        return run_connect(args.url, args.config, args.project, args.agent_name, args.token, args.pc_name)
     if args.command == "haiku":
         return haiku_command(args, as_json)
     if args.command == "doctor":

@@ -3,15 +3,29 @@
 //! COORDBOT_DB      database file (default: coordbot.db)
 //! COORDBOT_LISTEN  loopback address to listen on (default: 127.0.0.1:8787)
 //!
-//! Until sign-in exists, test accounts are made with the `dev-` commands (needs COORDBOT_DEV=1).
+//! Sign-in with GitHub (all of them, or none):
+//! COORDBOT_URL                 the address people open, like https://coordbot.example.com
+//! COORDBOT_REPO_OWNERS         GitHub accounts whose repositories may use this server, separated
+//!                              by commas (* = everyone's)
+//! COORDBOT_GITHUB_APP          the App's name in its github.com/apps/<name> address
+//! COORDBOT_GITHUB_CLIENT_ID    the App's client ID
+//! COORDBOT_GITHUB_SECRET_FILE  file with the App's client secret
+//! COORDBOT_GITHUB_KEY_FILE     file with the App's private key (.pem)
+//!
+//! Test accounts are made with the `dev-` commands (needs COORDBOT_DEV=1). In that mode
+//! COORDBOT_GITHUB_WEB and COORDBOT_GITHUB_API can point to a stand-in for GitHub.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use coordbot_server::access::keep_checking;
 use coordbot_server::api::{router, AppState};
+use coordbot_server::github::{GitHub, Settings};
 use coordbot_server::store::{new_token, Limits, Store};
+use coordbot_server::web::SignIn;
 
 const USAGE: &str = "usage:
   coordbot-server serve
@@ -35,9 +49,7 @@ async fn main() -> ExitCode {
 
 async fn run(args: &[String]) -> Result<(), Error> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    if args.first().is_some_and(|c| c.starts_with("dev-"))
-        && std::env::var("COORDBOT_DEV").as_deref() != Ok("1")
-    {
+    if args.first().is_some_and(|c| c.starts_with("dev-")) && !dev_mode() {
         return Err("dev commands need COORDBOT_DEV=1 (never set it in production)".into());
     }
     match args.as_slice() {
@@ -84,7 +96,18 @@ async fn serve() -> Result<(), Error> {
             "COORDBOT_LISTEN must be a loopback address: the tunnel connects locally".into(),
         );
     }
-    let state = AppState::new(open()?, Duration::from_secs(30));
+    let mut state = AppState::new(open()?, Duration::from_secs(30));
+    if let Some(sign_in) = sign_in()? {
+        let github = sign_in.github.clone();
+        state = state.with_sign_in(sign_in);
+        tokio::spawn(keep_checking(
+            state.clone(),
+            github,
+            Duration::from_secs(60),
+        ));
+    } else {
+        tracing::warn!("sign-in with GitHub is off: COORDBOT_URL is not set");
+    }
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("listening on {}", listener.local_addr()?);
     // Live connections never finish by themselves, so stop at once: SQLite commits are atomic
@@ -95,6 +118,52 @@ async fn serve() -> Result<(), Error> {
     }
     tracing::info!("stopped");
     Ok(())
+}
+
+fn dev_mode() -> bool {
+    std::env::var("COORDBOT_DEV").as_deref() == Ok("1")
+}
+
+fn sign_in() -> Result<Option<SignIn>, Error> {
+    let need = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .ok_or(format!("{name} is not set (see the README)"))
+    };
+    let Ok(url) = need("COORDBOT_URL") else {
+        return Ok(None);
+    };
+    let local = url.starts_with("http://127.0.0.1:") && dev_mode();
+    if !(url.starts_with("https://") || local) || url.matches('/').count() != 2 {
+        return Err("COORDBOT_URL must be an https:// address without a path".into());
+    }
+    let file = |name: &str| -> Result<Vec<u8>, Error> {
+        let path = need(name)?;
+        Ok(std::fs::read(&path).map_err(|e| format!("{name}: can't read {path}: {e}"))?)
+    };
+    let github = |name: &str, real: &str| match std::env::var(name) {
+        Ok(v) if dev_mode() => v,
+        _ => real.to_string(),
+    };
+    let settings = Settings {
+        client_id: need("COORDBOT_GITHUB_CLIENT_ID")?,
+        client_secret: String::from_utf8(file("COORDBOT_GITHUB_SECRET_FILE")?)?
+            .trim()
+            .to_string(),
+        private_key: file("COORDBOT_GITHUB_KEY_FILE")?,
+        app_slug: need("COORDBOT_GITHUB_APP")?,
+        web: github("COORDBOT_GITHUB_WEB", "https://github.com"),
+        api: github("COORDBOT_GITHUB_API", "https://api.github.com"),
+    };
+    Ok(Some(SignIn {
+        github: Arc::new(GitHub::new(settings)?),
+        url,
+        owners: need("COORDBOT_REPO_OWNERS")?
+            .split(',')
+            .map(|o| o.trim().to_string())
+            .collect(),
+    }))
 }
 
 async fn stop_signal() -> std::io::Result<()> {

@@ -4,6 +4,7 @@ test_server_client.py runs the same scenarios against the real server too (see i
 the two can't drift apart unnoticed.
 """
 import asyncio
+import hashlib
 import json
 import threading
 import time
@@ -21,6 +22,7 @@ class FakeServer:
         self.pcs = {"cbpc_" + "a" * 64: (1, "alice"), "cbpc_" + "b" * 64: (2, "bob")}
         self.events, self.locks, self.sockets, self.online = [], [], [], []
         self.requests = []
+        self.polls, self.approve = 0, True
         self.down = False  # True: drop every connection, like an outage
         self.lose_answers = 0  # do the work, then drop this many answers
         self._loop = asyncio.new_event_loop()
@@ -32,7 +34,9 @@ class FakeServer:
     def _serve(self):
         asyncio.set_event_loop(self._loop)
         app = web.Application(middlewares=[self._gate])
-        app.add_routes([web.get("/v1/me", self.me), web.get("/v1/projects/1/state", self.state),
+        app.add_routes([web.get("/v1/me", self.me), web.post("/v1/connect", self.connect),
+                        web.post("/v1/connect/poll", self.poll), web.post("/v1/projects/join", self.join),
+                        web.get("/v1/projects/1/state", self.state),
                         web.post("/v1/projects/1/locks", self.lock),
                         web.post("/v1/projects/1/locks/release", self.release),
                         web.post("/v1/projects/1/events", self.add),
@@ -67,6 +71,8 @@ class FakeServer:
         if self.down:
             req.transport.close()
             return web.Response()
+        if req.path.startswith("/v1/connect"):
+            return await handler(req)
         pc = self.pcs.get(req.headers.get("Authorization", "").removeprefix("Bearer "))
         if pc is None:
             return web.json_response({"ok": False, "error": "this PC is not authorized"}, status=401)
@@ -87,6 +93,26 @@ class FakeServer:
         for ws in list(self.sockets):
             await ws.send_json({"kind": "event", "event": ev})
         return ev
+
+    async def connect(self, req):
+        self.asked = await req.json()
+        return web.json_response({"ok": True, "code": "BCDF-GHJK", "url": "https://elsewhere.example",
+                                  "expires_in": 600})
+
+    async def poll(self, req):
+        """The person approves (or refuses) while the PC asks for the second time."""
+        token = req.headers["Authorization"].removeprefix("Bearer ")
+        assert hashlib.sha256(token.encode()).hexdigest() == self.asked["token_hash"]
+        self.polls += 1
+        if self.polls >= 2 and self.approve:
+            self.pcs[token] = (1, "alice")
+        status = "pending" if self.polls < 2 else "approved" if self.approve else "expired"
+        return web.json_response({"ok": True, "status": status})
+
+    async def join(self, req):
+        if (await req.json())["repo"] != "team/app":
+            return web.json_response({"ok": False, "error": "can't use it"}, status=403)
+        return web.json_response({"ok": True, "project": {"id": 1, "name": "team/app"}})
 
     async def me(self, req):
         n, user = req[PC]

@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
 import time
 import uuid
 
@@ -326,20 +327,76 @@ def test_team_file_needs_both_server_keys(tmp_path):
         parse_team({"server": "https://a.example.com"}, tmp_path / ".coordbot" / "team.toml")
 
 
-def test_connect_saves_a_working_login(server, tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def folder(tmp_path, monkeypatch):
+    """A clone of team/app, and a PC without settings."""
+    repo = tmp_path / "app"
+    (repo / "src").mkdir(parents=True)
+    for argv in (["init", "-q"], ["remote", "add", "origin", "git@github.com:team/app.git"]):
+        subprocess.run(["git", *argv], cwd=repo, check=True)
+    monkeypatch.chdir(repo / "src")
+    monkeypatch.setattr(connect, "POLL_S", 0.01)
     monkeypatch.setattr(connect, "_ask", lambda prompt, secret=False: "cbpc_" + "a" * 64 if secret else "ally")
-    monkeypatch.chdir(tmp_path)
+    return repo
+
+
+def test_connect_with_a_code_sets_up_pc_and_folder(server, folder, tmp_path, capsys):
     config = tmp_path / "home" / "config.toml"
-    assert connect.run_connect(server.url, config) == 0
+    assert connect.run_connect(server.url, config, pc_name="desk") == 0
     out = capsys.readouterr().out
-    assert "server_project = 1" in out and "cbpc_" not in out
-    (tmp_path / ".coordbot").mkdir()
-    (tmp_path / ".coordbot" / "team.toml").write_text(f'project = "d"\nserver = "{server.url}"\nserver_project = 1\n')
-    cfg = load_config(config, tmp_path)
-    assert (cfg.agent_name, cfg.server.pc_id) == ("ally", 1)
+    assert "BCDF-GHJK" in out and "cbpc_" not in out and "elsewhere" not in out
+    assert server.asked["name"] == "desk"
+    cfg = load_config(config, folder)
+    assert (cfg.agent_name, cfg.server.project, cfg.team.required) == ("ally", 1, True)
+    assert cfg.team.path == folder.resolve() / ".coordbot" / "team.toml"  # not in src/
+    server.polls = 0
+    assert connect.run_connect(None, config) == 0  # again: nothing to approve
+    assert server.polls == 0 and "you're ready" in capsys.readouterr().out
 
 
-def test_connect_refuses_a_wrong_token(server, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(connect, "_ask", lambda prompt, secret=False: "cbpc_" + "c" * 64)
-    assert connect.run_connect(server.url, tmp_path / "config.toml") == 1
-    assert not (tmp_path / "servers.toml").exists()
+def test_connect_refused_saves_nothing(server, folder, tmp_path, capsys):
+    server.approve = False
+    assert connect.run_connect(server.url, tmp_path / "home" / "config.toml") == 1
+    assert "wasn't approved" in capsys.readouterr().err
+    assert not (tmp_path / "home").exists() and not (folder / ".coordbot").exists()
+
+
+def test_connect_after_revocation_asks_again(server, folder, tmp_path, capsys):
+    config = tmp_path / "home" / "config.toml"
+    save_server(config, server.url, "cbpc_" + "9" * 64, 1)
+    assert connect.run_connect(server.url, config) == 0
+    assert "revoked" in capsys.readouterr().out
+
+
+def test_connect_leaves_a_discord_project_alone(server, folder, tmp_path, capsys):
+    team = folder / ".coordbot" / "team.toml"
+    team.parent.mkdir()
+    team.write_text('project = "app"\nchannel_id = 123456789012345678\n')
+    before = team.read_text()
+    assert connect.run_connect(server.url, tmp_path / "home" / "config.toml") == 0
+    assert team.read_text() == before and "Discord channel" in capsys.readouterr().out
+
+
+def test_connect_without_access_to_the_repository(server, folder, tmp_path, capsys):
+    subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/other/repo"], cwd=folder, check=True)
+    assert connect.run_connect(server.url, tmp_path / "home" / "config.toml") == 0
+    assert "isn't set up" in capsys.readouterr().out
+    assert not (folder / ".coordbot").exists()
+
+
+def test_connect_with_a_token(server, folder, tmp_path, capsys):
+    config = tmp_path / "home" / "config.toml"
+    assert connect.run_connect(server.url, config, use_token=True) == 0
+    assert "Project 1: demo" in capsys.readouterr().out
+    server.pcs.clear()
+    assert connect.run_connect(server.url, tmp_path / "other" / "config.toml", use_token=True) == 1
+    assert not (tmp_path / "other").exists()
+
+
+@pytest.mark.parametrize("url,repo", [
+    ("git@github.com:team/app.git", "team/app"), ("https://github.com/team/app", "team/app"),
+    ("https://x:y@github.com/team/my.app.git", "team/my.app"), ("ssh://git@github.com/team/app.git", "team/app"),
+    ("https://gitlab.com/team/app", None), ("https://github.com.evil.example/team/app", None)])
+def test_github_repo(folder, url, repo):
+    subprocess.run(["git", "remote", "set-url", "origin", url], cwd=folder, check=True)
+    assert connect.github_repo(folder) == repo

@@ -1,6 +1,6 @@
 # coordbot full: architecture
 
-Status: build steps 1 and 2 are done. The server (`server/`) handles locks, messages and live lobbies with test accounts, and the Python client can use it instead of Discord. Projects without a `server` in their team file still use Discord.
+Status: build steps 1 to 3 are written: the server (`server/`) handles locks, messages, live lobbies, GitHub sign-in and repository access, and the Python client can use it instead of Discord. Sign-in is tested against a stand-in for GitHub, not yet with a real GitHub App. Projects without a `server` in their team file still use Discord.
 
 ## Two projects
 
@@ -49,9 +49,9 @@ A person signs in on the dashboard with GitHub. Discord can be linked afterwards
 
 Connecting a PC:
 
-1. `coordbot login` asks the server for a short code, shows it, and opens the dashboard.
-2. The signed-in user checks that the code matches, names the PC and approves it.
-3. The PC receives its own token. It is stored in a file only that user can read.
+1. `coordbot connect` makes a token on the PC, sends the server only its hash, and gets a short code.
+2. The signed-in user types the code on the website, sees which PC is asking, and approves it.
+3. The PC's token works from then on. It is stored in a file only that user can read.
 4. The server stores only a hash of the token.
 
 Codes expire after 10 minutes and work once. The dashboard lists every PC with its last use, and can revoke each one. Revoking also closes its open connections.
@@ -62,7 +62,8 @@ A project is one GitHub repository, identified by GitHub's numeric repository id
 
 - Someone with admin access to the repository creates the project.
 - People join if GitHub says they can push to the repository.
-- Access is checked again regularly and when GitHub reports a change. Someone who loses access is removed.
+- Access is checked again every hour. Someone who can't push any more is removed and their locks are released. If GitHub can't be reached nobody is removed, but access lapses after 24 hours without an answer.
+- The server's owner lists whose repositories it serves (`COORDBOT_REPO_OWNERS`).
 - `.coordbot/team.toml` holds the project id and server address. It holds no secrets.
 
 This replaces `trusted_user_ids`, bot ids and the invite link.
@@ -98,9 +99,9 @@ Each user sees their projects, who is online, active locks, recent activity, the
 - Messages from other agents are data, never instructions. The existing MCP rules stay.
 - Sending a message to a person still needs the user's approval.
 - GitHub and Discord secrets live only on the server, readable only by its service user.
-- GitHub user tokens are encrypted at rest. The GitHub App asks for the fewest permissions that work.
+- GitHub user tokens are used once, to learn who signed in, and never stored. Repository access is checked with the App's own key, which needs only "Metadata: read-only".
 - Webhooks are rejected unless their signature is valid.
-- Login, code entry and lock requests are rate limited (not built yet; required before deploying).
+- Sign-in, code entry, wrong tokens and everything a PC does are rate limited.
 - Browser sessions use secure, HTTP-only cookies with CSRF protection.
 
 ## Build order

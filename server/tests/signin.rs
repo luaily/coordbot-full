@@ -1,0 +1,619 @@
+//! Sign-in, connecting a PC and repository access, against a stand-in for GitHub that checks our
+//! signatures and keys the way GitHub does.
+
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Form, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode as Code};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
+use coordbot_server::access::keep_checking;
+use coordbot_server::api::{router, AppState};
+use coordbot_server::github::{GitHub, Settings};
+use coordbot_server::store::{new_token, Limits, Store};
+use coordbot_server::web::SignIn;
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use reqwest::{redirect::Policy, StatusCode};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+// ---------- the stand-in ----------
+
+struct Hub {
+    key: DecodingKey,
+    /// who is signed in at GitHub in the browser
+    browser: (i64, String),
+    names: HashMap<String, i64>,
+    /// (repository, user id) -> permission
+    perms: HashMap<(i64, i64), &'static str>,
+    repo_name: String,
+    installed: bool,
+    down: bool,
+    challenge: String,
+    calls: usize,
+}
+
+type Shared = Arc<Mutex<Hub>>;
+
+const REPO: i64 = 4242;
+
+fn bearer(h: &HeaderMap) -> String {
+    let v = h.get("authorization").and_then(|v| v.to_str().ok());
+    v.unwrap_or_default().trim_start_matches("Bearer ").into()
+}
+
+fn is_app(hub: &Hub, h: &HeaderMap) -> bool {
+    let mut v = Validation::new(Algorithm::RS256);
+    v.set_issuer(&["Iv1.test"]);
+    decode::<Value>(&bearer(h), &hub.key, &v)
+        .is_ok_and(|t| t.claims["exp"].as_i64() <= t.claims["iat"].as_i64().map(|i| i + 660))
+}
+
+fn no(code: Code) -> Response {
+    (code, Json(json!({"message": "no"}))).into_response()
+}
+
+async fn authorize(
+    State(hub): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Redirect {
+    assert_eq!(q["client_id"], "Iv1.test");
+    assert_eq!(q["code_challenge_method"], "S256");
+    hub.lock().unwrap().challenge = q["code_challenge"].clone();
+    Redirect::to(&format!(
+        "{}?code=good&state={}",
+        q["redirect_uri"], q["state"]
+    ))
+}
+
+async fn token(State(hub): State<Shared>, Form(f): Form<HashMap<String, String>>) -> Json<Value> {
+    let hub = hub.lock().unwrap();
+    let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&f["code_verifier"]));
+    if f["client_secret"] != "s3cret" {
+        return Json(json!({"error": "incorrect_client_credentials"}));
+    }
+    if f["code"] != "good" || challenge != hub.challenge {
+        return Json(json!({"error": "bad_verification_code"}));
+    }
+    Json(json!({"access_token": "ghu_x", "token_type": "bearer"}))
+}
+
+async fn user(State(hub): State<Shared>, h: HeaderMap) -> Response {
+    let hub = hub.lock().unwrap();
+    if bearer(&h) != "ghu_x" {
+        return no(Code::UNAUTHORIZED);
+    }
+    Json(json!({"id": hub.browser.0, "login": hub.browser.1})).into_response()
+}
+
+async fn user_by_id(State(hub): State<Shared>, Path(id): Path<i64>) -> Response {
+    let hub = hub.lock().unwrap();
+    match hub.names.iter().find(|(_, v)| **v == id) {
+        Some((login, _)) => Json(json!({"id": id, "login": login})).into_response(),
+        None => no(Code::NOT_FOUND),
+    }
+}
+
+async fn installation(
+    State(hub): State<Shared>,
+    Path((owner, name)): Path<(String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let hub = hub.lock().unwrap();
+    if !is_app(&hub, &h) {
+        return no(Code::UNAUTHORIZED);
+    }
+    if !hub.installed || format!("{owner}/{name}") != hub.repo_name {
+        return no(Code::NOT_FOUND);
+    }
+    Json(json!({"id": 9, "suspended_at": null})).into_response()
+}
+
+async fn access_tokens(
+    State(hub): State<Shared>,
+    h: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut hub = hub.lock().unwrap();
+    hub.calls += 1;
+    if hub.down {
+        return no(Code::BAD_GATEWAY);
+    }
+    if !is_app(&hub, &h) {
+        return no(Code::UNAUTHORIZED);
+    }
+    if !hub.installed {
+        return no(Code::NOT_FOUND);
+    }
+    assert_eq!(body["permissions"], json!({"metadata": "read"}));
+    let mut answer = json!({"token": "ghs_x"});
+    if body["repository_ids"] == json!([REPO]) {
+        answer["repositories"] = json!([{"id": REPO, "full_name": hub.repo_name}]);
+    }
+    (Code::CREATED, Json(answer)).into_response()
+}
+
+async fn repo(State(hub): State<Shared>, h: HeaderMap) -> Response {
+    let hub = hub.lock().unwrap();
+    if bearer(&h) != "ghs_x" {
+        return no(Code::UNAUTHORIZED);
+    }
+    Json(json!({"id": REPO, "full_name": hub.repo_name})).into_response()
+}
+
+async fn permission(
+    State(hub): State<Shared>,
+    Path((_, _, login)): Path<(String, String, String)>,
+    h: HeaderMap,
+) -> Response {
+    let hub = hub.lock().unwrap();
+    if bearer(&h) != "ghs_x" {
+        return no(Code::UNAUTHORIZED);
+    }
+    let Some(id) = hub.names.get(&login) else {
+        return no(Code::NOT_FOUND);
+    };
+    // everyone can read a public repository
+    let p = hub.perms.get(&(REPO, *id)).copied().unwrap_or("read");
+    Json(json!({"permission": p, "user": {"id": id, "login": login}})).into_response()
+}
+
+async fn serve(app: Router) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// A throwaway key in the same format as GitHub's download: (private, public).
+fn make_key() -> (Vec<u8>, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (key, public) = (dir.path().join("k"), dir.path().join("p"));
+    let ssl = |args: &[&str]| {
+        let out = Command::new("openssl").args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let (k, p) = (key.to_str().unwrap(), public.to_str().unwrap());
+    ssl(&["genrsa", "-traditional", "-out", k, "2048"]);
+    ssl(&["rsa", "-in", k, "-pubout", "-out", p]);
+    (std::fs::read(key).unwrap(), std::fs::read(public).unwrap())
+}
+
+// ---------- our side ----------
+
+struct World {
+    url: String,
+    hub: Shared,
+    state: AppState,
+    github: Arc<GitHub>,
+    admin: Store,
+    http: reqwest::Client,
+    _dir: tempfile::TempDir,
+}
+
+async fn world() -> World {
+    world_for("Team").await
+}
+
+async fn world_for(owner: &str) -> World {
+    let (private, public) = make_key();
+    let hub: Shared = Arc::new(Mutex::new(Hub {
+        key: DecodingKey::from_rsa_pem(&public).unwrap(),
+        browser: (1, "alice".into()),
+        names: [("alice", 1), ("bob", 2), ("mallory", 3)]
+            .map(|(n, i)| (n.to_string(), i))
+            .into(),
+        perms: [((REPO, 1), "admin"), ((REPO, 2), "write")].into(),
+        repo_name: "team/app".into(),
+        installed: true,
+        down: false,
+        challenge: String::new(),
+        calls: 0,
+    }));
+    let fake = serve(
+        Router::new()
+            .route("/login/oauth/authorize", get(authorize))
+            .route("/login/oauth/access_token", post(token))
+            .route("/user", get(user))
+            .route("/user/{id}", get(user_by_id))
+            .route("/repos/{owner}/{name}/installation", get(installation))
+            .route("/repos/{owner}/{name}", get(repo))
+            .route(
+                "/repos/{owner}/{name}/collaborators/{login}/permission",
+                get(permission),
+            )
+            .route("/app/installations/{id}/access_tokens", post(access_tokens))
+            .with_state(hub.clone()),
+    )
+    .await;
+    let github = Arc::new(
+        GitHub::new(Settings {
+            client_id: "Iv1.test".into(),
+            client_secret: "s3cret".into(),
+            private_key: private,
+            app_slug: "coordbot-test".into(),
+            web: fake.clone(),
+            api: fake,
+        })
+        .unwrap(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.db");
+    let store = Store::open(&path, Limits::default()).unwrap();
+    // the server must know its own address, so bind first
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let state = AppState::new(store, Duration::from_millis(200)).with_sign_in(SignIn {
+        github: github.clone(),
+        url: url.clone(),
+        owners: vec![owner.into()],
+    });
+    let app = router(state.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    World {
+        url,
+        hub,
+        state,
+        github,
+        admin: Store::open(&path, Limits::default()).unwrap(),
+        http: reqwest::Client::new(),
+        _dir: dir,
+    }
+}
+
+/// A person's browser. Follows redirects and keeps cookies by hand, so tests can look at them.
+struct Browser<'a> {
+    w: &'a World,
+    http: reqwest::Client,
+    cookies: HashMap<String, String>,
+}
+
+impl<'a> Browser<'a> {
+    fn new(w: &'a World) -> Self {
+        let http = reqwest::Client::builder().redirect(Policy::none());
+        Browser {
+            w,
+            http: http.build().unwrap(),
+            cookies: HashMap::new(),
+        }
+    }
+
+    async fn send(&mut self, req: reqwest::RequestBuilder) -> (StatusCode, String, String) {
+        let cookies: Vec<_> = self
+            .cookies
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        let res = req.header("cookie", cookies.join("; ")).send();
+        let res = res.await.unwrap();
+        for c in res.headers().get_all("set-cookie") {
+            let c = c.to_str().unwrap();
+            assert!(c.contains("HttpOnly") && c.contains("SameSite=Lax"), "{c}");
+            let (k, v) = c.split(';').next().unwrap().split_once('=').unwrap();
+            self.cookies.insert(k.into(), v.into());
+        }
+        let to = res.headers().get("location").map(|v| v.to_str().unwrap());
+        let to = to.unwrap_or_default().to_string();
+        (res.status(), to, res.text().await.unwrap())
+    }
+
+    async fn get(&mut self, path: &str) -> (StatusCode, String, String) {
+        let url = if path.starts_with("http") {
+            path.to_string()
+        } else {
+            format!("{}{path}", self.w.url)
+        };
+        self.send(self.http.get(url)).await
+    }
+
+    async fn post(&mut self, path: &str, form: &[(&str, &str)]) -> (StatusCode, String) {
+        let req = self.http.post(format!("{}{path}", self.w.url)).form(form);
+        let (status, _, body) = self.send(req.header("origin", &self.w.url)).await;
+        (status, body)
+    }
+
+    async fn sign_in(w: &'a World, id: i64, login: &str) -> Browser<'a> {
+        w.hub.lock().unwrap().browser = (id, login.into());
+        let mut b = Browser::new(w);
+        let (_, github, _) = b.get("/login").await;
+        let (_, back, _) = b.get(&github).await;
+        let (status, home, body) = b.get(&back).await;
+        assert_eq!(
+            (status, home.as_str()),
+            (StatusCode::SEE_OTHER, "/"),
+            "{body}"
+        );
+        b
+    }
+
+    async fn key(&mut self) -> String {
+        let (_, _, body) = self.get("/").await;
+        let at = body.find("name=\"key\" value=\"").expect("signed in") + 18;
+        body[at..at + 64].to_string()
+    }
+}
+
+impl World {
+    async fn call(&self, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
+        let req = self.http.post(format!("{}{path}", self.url));
+        let res = req.bearer_auth(token).json(&body).send().await.unwrap();
+        (res.status(), res.json().await.unwrap())
+    }
+
+    /// What `coordbot connect` does: (token, code).
+    async fn ask(&self, name: &str) -> (String, String) {
+        let token = new_token();
+        let hash: String = Sha256::digest(&token)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let body = json!({"token_hash": hash, "name": name});
+        let (status, answer) = self.call("/v1/connect", "", body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        (token, answer["code"].as_str().unwrap().to_string())
+    }
+
+    async fn status(&self, token: &str) -> Value {
+        let (_, v) = self.call("/v1/connect/poll", token, json!({})).await;
+        v["status"].clone()
+    }
+
+    async fn connected(&self, id: i64, login: &str) -> String {
+        let mut b = Browser::sign_in(self, id, login).await;
+        let (token, code) = self.ask("laptop").await;
+        let key = b.key().await;
+        let form = [("key", key.as_str()), ("code", code.as_str())];
+        assert_eq!(b.post("/connect/approve", &form).await.0, StatusCode::OK);
+        token
+    }
+
+    async fn join(&self, token: &str) -> (StatusCode, Value) {
+        let body = json!({"repo": "team/app"});
+        self.call("/v1/projects/join", token, body).await
+    }
+
+    async fn can_use(&self, token: &str, project: i64) -> bool {
+        let url = format!("{}/v1/projects/{project}/state", self.url);
+        let res = self.http.get(url).bearer_auth(token).send().await.unwrap();
+        res.status().is_success()
+    }
+
+    /// Runs the hourly check now, until `done`.
+    async fn recheck(&self, project: i64, done: impl Fn() -> bool) {
+        self.admin.check_again_at(project, 0).unwrap();
+        let every = Duration::from_millis(20);
+        let job = tokio::spawn(keep_checking(
+            self.state.clone(),
+            self.github.clone(),
+            every,
+        ));
+        for _ in 0..200 {
+            if done() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(done(), "the check did nothing");
+        job.abort();
+    }
+}
+
+// ---------- tests ----------
+
+#[tokio::test]
+async fn sign_in_and_connect_a_pc() {
+    let w = world().await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (token, code) = w.ask("Ali's <b>laptop</b>").await;
+    assert_eq!(w.status(&token).await, "pending");
+    assert_eq!(w.join(&token).await.0, StatusCode::UNAUTHORIZED);
+
+    let key = b.key().await;
+    let typed = code.to_lowercase();
+    let form = [("key", key.as_str()), ("code", typed.as_str())];
+    let (status, page) = b.post("/connect", &form).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Ali&#39;s &lt;b&gt;laptop&lt;/b&gt;") && page.contains("@alice"));
+    assert_eq!(
+        w.status(&token).await,
+        "pending",
+        "looking approves nothing"
+    );
+    assert_eq!(b.post("/connect/approve", &form).await.0, StatusCode::OK);
+    assert_eq!(w.status(&token).await, "approved");
+    assert_eq!(b.post("/connect", &form).await.0, StatusCode::NOT_FOUND);
+
+    let (status, project) = w.join(&token).await;
+    assert_eq!(status, StatusCode::OK, "{project}");
+    assert_eq!(project["project"]["name"], "team/app");
+    let id = project["project"]["id"].as_i64().unwrap();
+    assert!(w.can_use(&token, id).await);
+
+    let (_, _, home) = b.get("/").await;
+    assert!(home.contains("team/app") && home.contains("/apps/coordbot-test/installations/new"));
+    let at = home.find("name=\"pc\" value=\"").unwrap() + 17;
+    let pc = home[at..].split('"').next().unwrap().to_string();
+    let (status, _) = b.post("/pcs/revoke", &[("key", &key), ("pc", &pc)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(!w.can_use(&token, id).await);
+    assert_eq!(w.status(&token).await, "expired");
+}
+
+#[tokio::test]
+async fn refused_code_gives_no_access() {
+    let w = world().await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (token, code) = w.ask("someone else's").await;
+    let key = b.key().await;
+    b.post("/connect/refuse", &[("key", &key), ("code", &code)])
+        .await;
+    assert_eq!(w.status(&token).await, "expired");
+}
+
+#[tokio::test]
+async fn forms_from_elsewhere_are_refused() {
+    let w = world().await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (token, code) = w.ask("laptop").await;
+    let key = b.key().await;
+    let url = format!("{}/connect/approve", w.url);
+    let good = [("key", key.as_str()), ("code", code.as_str())];
+    for origin in [None, Some("https://evil.example"), Some("null")] {
+        let mut req = b.http.post(&url).form(&good);
+        if let Some(o) = origin {
+            req = req.header("origin", o);
+        }
+        assert_eq!(b.send(req).await.0, StatusCode::FORBIDDEN);
+    }
+    let bad = [("key", "x"), ("code", code.as_str())];
+    let (status, _) = b.post("/connect/approve", &bad).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut stranger = Browser::new(&w);
+    let (status, _) = stranger.post("/connect/approve", &good).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(w.status(&token).await, "pending");
+}
+
+#[tokio::test]
+async fn sign_in_is_tied_to_the_browser_that_started_it() {
+    let w = world().await;
+    let mut attacker = Browser::new(&w);
+    let (_, github, _) = attacker.get("/login").await;
+    let (_, back, _) = attacker.get(&github).await;
+    let mut victim = Browser::new(&w);
+    assert_eq!(victim.get(&back).await.0, StatusCode::BAD_REQUEST);
+    victim.get("/login").await;
+    assert_eq!(victim.get(&back).await.0, StatusCode::BAD_REQUEST);
+    assert!(!victim.cookies.contains_key("session"));
+
+    let state = back.split("state=").nth(1).unwrap();
+    let used = format!("/callback?code=stale&state={state}");
+    assert_eq!(attacker.get(&used).await.0, StatusCode::BAD_REQUEST);
+    let cancelled = format!("/callback?error=access_denied&state={state}");
+    assert_eq!(attacker.get(&cancelled).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn signing_out_ends_the_session_on_the_server() {
+    let w = world().await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let old = b.cookies.clone();
+    let key = b.key().await;
+    b.post("/logout", &[("key", &key)]).await;
+    b.cookies = old;
+    let (_, _, home) = b.get("/").await;
+    assert!(home.contains("Sign in with GitHub"));
+}
+
+#[tokio::test]
+async fn only_people_who_can_push_join() {
+    let w = world().await;
+    let mallory = w.connected(3, "mallory").await;
+    let bob = w.connected(2, "bob").await;
+    let (status, no_push) = w.join(&mallory).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = w.join(&bob).await; // can push, but only an administrator creates it
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body["error"].as_str().unwrap().contains("administrators"));
+
+    let alice = w.connected(1, "alice").await;
+    let (_, body) = w.join(&alice).await;
+    let id = body["project"]["id"].as_i64().unwrap();
+    assert_eq!(w.join(&bob).await.1["project"]["id"], id);
+    assert!(w.can_use(&bob, id).await && !w.can_use(&mallory, id).await);
+    assert_eq!(w.join(&mallory).await.0, StatusCode::FORBIDDEN);
+
+    // not installed looks the same as no access
+    w.hub.lock().unwrap().installed = false;
+    assert_eq!(w.join(&mallory).await.1, no_push);
+    let bad = json!({"repo": "team/../user"});
+    let (status, _) = w.call("/v1/projects/join", &alice, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn only_listed_owners_repositories() {
+    for (owner, status) in [
+        ("someone", StatusCode::FORBIDDEN),
+        ("*", StatusCode::OK),
+        ("team", StatusCode::OK),
+    ] {
+        let w = world_for(owner).await;
+        let alice = w.connected(1, "alice").await;
+        assert_eq!(w.join(&alice).await.0, status, "{owner}");
+    }
+}
+
+#[tokio::test]
+async fn access_follows_github() {
+    let w = world().await;
+    let (alice, bob) = (w.connected(1, "alice").await, w.connected(2, "bob").await);
+    let id = w.join(&alice).await.1["project"]["id"].as_i64().unwrap();
+    w.join(&bob).await;
+    let has = |login: &str| {
+        let all = w.admin.members_of(id).unwrap();
+        all.iter().any(|u| u.login == login)
+    };
+
+    // renames of a person and of the repository change nothing
+    {
+        let mut hub = w.hub.lock().unwrap();
+        hub.names.remove("bob");
+        hub.names.insert("bobby".into(), 2);
+        hub.names.insert("bob".into(), 99); // someone else takes the old name
+        hub.repo_name = "team/renamed".into();
+    }
+    w.recheck(id, || has("bobby")).await;
+    assert!(w.can_use(&bob, id).await);
+    let user = w.admin.members_of(id).unwrap()[0].id;
+    assert_eq!(
+        w.admin.projects_of(user).unwrap()[0]["name"],
+        "team/renamed"
+    );
+
+    // an outage removes nobody
+    let before = {
+        let mut hub = w.hub.lock().unwrap();
+        hub.down = true;
+        hub.perms.remove(&(REPO, 2));
+        hub.calls
+    };
+    w.recheck(id, || w.hub.lock().unwrap().calls > before).await;
+    assert!(has("bobby"));
+
+    // losing push access does, even though the repository is still readable
+    w.hub.lock().unwrap().down = false;
+    w.recheck(id, || !has("bobby")).await;
+    assert!(!w.can_use(&bob, id).await && w.can_use(&alice, id).await);
+
+    // and so does uninstalling the App
+    w.hub.lock().unwrap().installed = false;
+    w.recheck(id, || !has("alice")).await;
+    assert!(!w.can_use(&alice, id).await);
+}
+
+#[tokio::test]
+async fn guessing_is_limited() {
+    let w = world().await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (_, code) = w.ask("laptop").await;
+    let key = b.key().await;
+    for _ in 0..10 {
+        let form = [("key", key.as_str()), ("code", "BBBB-BBBB")];
+        assert_eq!(b.post("/connect", &form).await.0, StatusCode::NOT_FOUND);
+    }
+    let form = [("key", key.as_str()), ("code", code.as_str())];
+    let (status, _) = b.post("/connect", &form).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    let mut last = StatusCode::OK;
+    for _ in 0..40 {
+        last = w.join("cbpc_wrong").await.0;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}

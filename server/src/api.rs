@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, State};
-use axum::http::{header, request::Parts, StatusCode};
+use axum::http::{header, request::Parts, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -14,9 +14,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
+use crate::access;
+use crate::accounts::{new_code, PAIRING_S};
+use crate::github::valid_repo;
+use crate::limit::{caller, Kind, Limiter};
 use crate::lobby::{Joined, Lobbies, Presence};
 use crate::paths;
 use crate::store::{Actor, Event, LockOutcome, Pc, Store, StoreError};
+use crate::web::{self, SignIn};
 
 const MAX_BODY: usize = 512 * 1024; // 500 paths of 240 characters, with room for non-ASCII
 const MAX_TEXT_BYTES: usize = 4096;
@@ -32,6 +37,8 @@ pub struct AppState {
     lobbies: Lobbies,
     /// How often a live connection is pinged and its access checked again.
     heartbeat: Duration,
+    pub(crate) limits: Arc<Limiter>,
+    pub(crate) sign_in: Option<SignIn>,
 }
 
 impl AppState {
@@ -40,7 +47,15 @@ impl AppState {
             store: Arc::new(Mutex::new(store)),
             lobbies: Lobbies::default(),
             heartbeat,
+            limits: Arc::default(),
+            sign_in: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_sign_in(mut self, sign_in: SignIn) -> Self {
+        self.sign_in = Some(sign_in);
+        self
     }
 
     pub fn lobby_count(&self) -> usize {
@@ -49,7 +64,7 @@ impl AppState {
 
     /// Runs database work off the async threads, one at a time. Publishing inside `f` keeps live
     /// events in the same order as their ids.
-    async fn db<T, F>(&self, f: F) -> Result<T, ApiError>
+    pub(crate) async fn db<T, F>(&self, f: F) -> Result<T, ApiError>
     where
         T: Send + 'static,
         F: FnOnce(&mut Store, &Lobbies) -> Result<T, ApiError> + Send + 'static,
@@ -68,6 +83,9 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/me", get(me))
+        .route("/v1/connect", post(connect))
+        .route("/v1/connect/poll", post(connect_poll))
+        .route("/v1/projects/join", post(join))
         .route("/v1/projects/{project}/state", get(project_state))
         .route("/v1/projects/{project}/locks", post(lock))
         .route("/v1/projects/{project}/locks/release", post(release))
@@ -76,6 +94,7 @@ pub fn router(state: AppState) -> Router {
             get(list_events).post(add_event),
         )
         .route("/v1/projects/{project}/live", get(live))
+        .merge(web::routes())
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
 }
@@ -84,19 +103,25 @@ pub fn router(state: AppState) -> Router {
 
 #[derive(Debug)]
 pub struct ApiError {
-    status: StatusCode,
+    pub(crate) status: StatusCode,
     message: String,
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         ApiError {
             status,
             message: message.into(),
         }
     }
 
-    fn bad(message: impl Into<String>) -> Self {
+    pub(crate) fn bad(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
@@ -160,30 +185,47 @@ impl FromRequestParts<AppState> for Pc {
                 "this PC is not authorized (missing, wrong or revoked token)",
             )
         };
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(denied)?
-            .to_string();
-        state
+        let from = caller(&parts.headers);
+        if !state.limits.has_room(Kind::BadToken, &from) {
+            return Err(too_many());
+        }
+        let token = bearer(&parts.headers).ok_or_else(denied)?;
+        let pc = state
             .db(move |s, _| Ok(s.authenticate(&token, now())?))
-            .await?
-            .ok_or_else(denied)
+            .await?;
+        let Some(pc) = pc else {
+            state.limits.allow(Kind::BadToken, &from);
+            return Err(denied());
+        };
+        if !state.limits.allow(Kind::Pc, &pc.id.to_string()) {
+            return Err(too_many());
+        }
+        Ok(pc)
     }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ").map(str::to_string)
+}
+
+fn too_many() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too many requests: wait a moment",
+    )
 }
 
 /// Unknown projects and projects you aren't in look the same, so ids can't be probed.
 fn require_access(store: &Store, project: i64, pc: &Pc) -> Result<(), ApiError> {
-    if store.has_access(project, pc.id)? {
+    if store.has_access(project, pc.id, now())? {
         Ok(())
     } else {
         Err(ApiError::new(StatusCode::NOT_FOUND, "no such project"))
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
@@ -240,6 +282,97 @@ async fn me(State(state): State<AppState>, pc: Pc) -> ApiResult {
     Ok(axum::Json(
         json!({"ok": true, "pc": pc, "projects": projects}),
     ))
+}
+
+#[derive(Deserialize)]
+struct ConnectRequest {
+    /// SHA-256 of the token the PC made for itself, in hex.
+    token_hash: String,
+    name: String,
+}
+
+/// A PC without access asks for a code. A signed-in person types it on the website.
+async fn connect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ConnectRequest>,
+) -> ApiResult {
+    let Some(sign_in) = &state.sign_in else {
+        return Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "this server has no sign-in yet: get a token from whoever runs it, then use --token",
+        ));
+    };
+    if !state.limits.allow(Kind::Start, &caller(&headers)) {
+        return Err(too_many());
+    }
+    check_field("name", &req.name, MAX_NAME_CHARS)?;
+    let hash = unhex(&req.token_hash)
+        .ok_or_else(|| ApiError::bad("token_hash must be 64 hex characters"))?;
+    let code = new_code();
+    let c = code.clone();
+    let started = state
+        .db(move |s, _| Ok(s.start_pairing(&hash, &c, req.name.trim(), now())?))
+        .await?;
+    if !started {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "can't start now: try again in a few minutes",
+        ));
+    }
+    Ok(axum::Json(json!({
+        "ok": true, "code": format!("{}-{}", &code[..4], &code[4..]), "url": sign_in.url,
+        "expires_in": PAIRING_S,
+    })))
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..64)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// The waiting PC asks, with its own token, whether it was approved.
+async fn connect_poll(State(state): State<AppState>, headers: HeaderMap) -> ApiResult {
+    if !state.limits.allow(Kind::Poll, &caller(&headers)) {
+        return Err(too_many());
+    }
+    let token = bearer(&headers).ok_or_else(|| ApiError::bad("the token is missing"))?;
+    let status = state
+        .db(move |s, _| Ok(s.pairing_status(&token, now())?))
+        .await?;
+    Ok(axum::Json(json!({"ok": true, "status": status})))
+}
+
+#[derive(Deserialize)]
+struct JoinRequest {
+    /// "owner/name" on GitHub
+    repo: String,
+}
+
+async fn join(State(state): State<AppState>, pc: Pc, Json(req): Json<JoinRequest>) -> ApiResult {
+    let Some(sign_in) = &state.sign_in else {
+        return Err(ApiError::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "this server isn't connected to GitHub yet",
+        ));
+    };
+    if !valid_repo(&req.repo) {
+        return Err(ApiError::bad("repo must look like owner/name"));
+    }
+    if !state.limits.allow(Kind::Join, &pc.user_id.to_string()) {
+        return Err(too_many());
+    }
+    let user = state
+        .db(move |s, _| Ok(s.user(pc.user_id)?))
+        .await?
+        .ok_or_else(|| ApiError::bad("no such account"))?;
+    let project = access::join(&state, sign_in, user, &req.repo).await?;
+    Ok(axum::Json(json!({"ok": true, "project": project})))
 }
 
 async fn project_state(
@@ -613,7 +746,7 @@ async fn live_loop(
                 Err(RecvError::Closed) => return,
             },
             _ = beat.tick() => {
-                let allowed = state.db(move |s, _| Ok(s.has_access(project, pc)?)).await;
+                let allowed = state.db(move |s, _| Ok(s.has_access(project, pc, now())?)).await;
                 if !matches!(allowed, Ok(true)) || last_heard.elapsed() > state.heartbeat * 3 {
                     send(socket, Message::Close(None), limit).await;
                     return;

@@ -12,18 +12,27 @@ use crate::paths;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at INTEGER NOT NULL);
+  id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, created_at INTEGER NOT NULL,
+  github_id INTEGER UNIQUE);
 CREATE TABLE IF NOT EXISTS pcs (
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL,
   last_used_at INTEGER, revoked_at INTEGER);
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL,
-  history_bytes INTEGER NOT NULL DEFAULT 0);
+  history_bytes INTEGER NOT NULL DEFAULT 0,
+  repo_id INTEGER UNIQUE, installation_id INTEGER, next_check_at INTEGER);
 CREATE TABLE IF NOT EXISTS members (
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  checked_at INTEGER, -- when GitHub last confirmed push access; NULL for test members
   PRIMARY KEY (project_id, user_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS web_sessions (
+  token_hash BLOB PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pairings (
+  token_hash BLOB PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS locks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -48,6 +57,8 @@ const LAST_USED_EVERY_S: i64 = 60;
 pub struct Limits {
     pub history_bytes_per_project: i64,
     pub locks_per_project: i64,
+    /// No new projects once the database is this big.
+    pub database_bytes: i64,
 }
 
 impl Default for Limits {
@@ -55,6 +66,7 @@ impl Default for Limits {
         Limits {
             history_bytes_per_project: 5 * 1024 * 1024,
             locks_per_project: 5000,
+            database_bytes: 8 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -144,8 +156,8 @@ pub enum LockOutcome {
 }
 
 pub struct Store {
-    conn: Connection,
-    limits: Limits,
+    pub(crate) conn: Connection,
+    pub(crate) limits: Limits,
 }
 
 impl Store {
@@ -188,6 +200,8 @@ impl Store {
             "UPDATE pcs SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
             params![pc_id, now],
         )?;
+        self.conn
+            .execute("DELETE FROM locks WHERE pc_id = ?1", params![pc_id])?;
         Ok(n > 0)
     }
 
@@ -236,12 +250,14 @@ impl Store {
         Ok(())
     }
 
-    /// The PC is still authorized and its account is still in the project.
-    pub fn has_access(&self, project: i64, pc_id: i64) -> Result<bool> {
+    /// The PC is still authorized and its account is still in the project. Without a recent answer
+    /// from GitHub about push access, the answer is no.
+    pub fn has_access(&self, project: i64, pc_id: i64, now: i64) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM pcs p JOIN members m ON m.user_id = p.user_id
-             WHERE p.id = ?2 AND p.revoked_at IS NULL AND m.project_id = ?1)",
-            params![project, pc_id],
+             WHERE p.id = ?2 AND p.revoked_at IS NULL AND m.project_id = ?1
+               AND (m.checked_at IS NULL OR m.checked_at > ?3))",
+            params![project, pc_id, now - crate::accounts::TRUST_GITHUB_FOR_S],
             |r| r.get(0),
         )?)
     }
@@ -400,7 +416,7 @@ impl Store {
         )?)
     }
 
-    fn begin(&mut self) -> Result<Transaction<'_>> {
+    pub(crate) fn begin(&mut self) -> Result<Transaction<'_>> {
         // Immediate: take the write lock before reading, so nothing changes between check and grant.
         Ok(self
             .conn
@@ -528,16 +544,24 @@ fn prune(tx: &Transaction<'_>, project: i64, limit: i64) -> Result<()> {
     Ok(())
 }
 
-fn hash(token: &str) -> Vec<u8> {
+pub(crate) fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
 /// A random PC token: 256 bits, so a plain hash of it is enough to store.
 pub fn new_token() -> String {
+    format!("cbpc_{}", random_hex())
+}
+
+/// 256 random bits.
+pub fn random_hex() -> String {
     let mut raw = [0_u8; 32];
     getrandom::fill(&mut raw).expect("the system random source failed");
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    format!("cbpc_{hex}")
+    hex(&raw)
+}
+
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn object(v: Value) -> Map<String, Value> {
@@ -739,11 +763,11 @@ mod tests {
             .add_pc(w.alice.user_id, "desktop", &token, NOW)
             .unwrap();
         assert!(w.store.authenticate(&token, NOW).unwrap().is_some());
-        assert!(w.store.has_access(w.project, id).unwrap());
+        assert!(w.store.has_access(w.project, id, NOW).unwrap());
         assert!(w.store.revoke_pc(id, NOW).unwrap());
         assert!(!w.store.revoke_pc(id, NOW).unwrap());
         assert!(w.store.authenticate(&token, NOW).unwrap().is_none());
-        assert!(!w.store.has_access(w.project, id).unwrap());
+        assert!(!w.store.has_access(w.project, id, NOW).unwrap());
         assert!(w.store.authenticate("nonsense", NOW).unwrap().is_none());
     }
 }
