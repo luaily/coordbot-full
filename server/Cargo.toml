@@ -1,0 +1,27 @@
+[package]
+name = "coordbot-server"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["macros", "ws"] }
+getrandom = "0.4"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[dev-dependencies]
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"
+tokio-tungstenite = "0.30"
+
+[profile.release]
+lto = "thin"
+strip = true

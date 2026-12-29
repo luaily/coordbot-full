@@ -1,6 +1,6 @@
 # coordbot full: architecture
 
-Status: design. No server code exists yet. The Python code in this repository is still the Discord version (2.4.4).
+Status: build step 1 is done (`server/`): locks, messages and live lobbies with test accounts. The Python code in this repository is still the Discord version (2.4.4) and doesn't use the server yet.
 
 ## Two projects
 
@@ -100,7 +100,7 @@ Each user sees their projects, who is online, active locks, recent activity, the
 - GitHub and Discord secrets live only on the server, readable only by its service user.
 - GitHub user tokens are encrypted at rest. The GitHub App asks for the fewest permissions that work.
 - Webhooks are rejected unless their signature is valid.
-- Login, code entry and lock requests are rate limited.
+- Login, code entry and lock requests are rate limited (not built yet; required before deploying).
 - Browser sessions use secure, HTTP-only cookies with CSRF protection.
 
 ## Build order
@@ -122,6 +122,5 @@ Do not invite outside users before step 3 is finished and reviewed.
 
 ## Needed from the owner
 
-- A build VM: Debian 13 x86_64 matches production. 2 or more vCPU, 4 GB RAM and 20 GB disk are comfortable.
 - The domain name, and access to its Cloudflare account to create the tunnel.
 - A GitHub App and a Discord application, both registered by the owner.

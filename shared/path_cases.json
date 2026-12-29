@@ -1,0 +1,40 @@
+{
+  "about": "Path rules both languages must agree on. Python: tests/test_path_cases.py. Rust: server/src/paths.rs.",
+  "normalize": [
+    ["src/a.py", "src/a.py"],
+    ["  src/a.py  ", "src/a.py"],
+    ["./src/a.py", "src/a.py"],
+    ["././src", "src"],
+    ["src/", "src"],
+    ["src///", "src"],
+    ["src\\win\\a.py", "src/win/a.py"],
+    [".\\src", "src"],
+    ["/", "/"],
+    ["./", ""],
+    ["", ""],
+    ["caf\u00e9/\u00fc.py", "caf\u00e9/\u00fc.py"],
+    ["roblox:Workspace.Map", "roblox:Workspace.Map"],
+    ["ROBLOX:Workspace.Map", "roblox:Workspace.Map"],
+    ["roblox: Workspace.Map. ", "roblox:Workspace.Map"],
+    ["roblox:.Workspace", "roblox:Workspace"],
+    ["roblox:", "roblox:"]
+  ],
+  "overlaps": [
+    ["src", "src", true],
+    ["src", "src/a.py", true],
+    ["src/a.py", "src", true],
+    ["src", "src2", false],
+    ["src/a", "src/b", false],
+    ["src/a.py", "src/a.pyc", false],
+    ["Src", "src", false],
+    ["caf\u00e9", "caf\u00e9/x", true],
+    ["roblox:Workspace", "roblox:Workspace.Map", true],
+    ["roblox:Workspace.Map", "roblox:Workspace.Map2", false],
+    ["roblox:Workspace/Map", "roblox:Workspace", false],
+    ["roblox:Workspace", "Workspace", false]
+  ],
+  "server_rejects": [
+    "", "./", ".", "..", "/", "/etc/hosts", "C:\\code\\a.py", "src/../a.py", "src/./a.py", "src//a.py",
+    "roblox:", "roblox:...", "a\nb"
+  ]
+}
