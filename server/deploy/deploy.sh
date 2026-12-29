@@ -7,7 +7,7 @@ host="${2:?usage: deploy.sh user@build-vm server}"
 here="$(cd "$(dirname "$0")" && pwd)"
 export COORDBOT_BUILD_DIR="${COORDBOT_BUILD_DIR:-coordbot-deploy-build}"
 
-[ -z "$(git -C "$here" status --porcelain -- "$here/.." "$here/../../shared")" ] ||
+[ -z "$(git -C "$here" status --porcelain -- "$here/.." "$here/../../shared" "$here/../../docs")" ] ||
   { echo "Commit the server's changes first, so the running version has a name." >&2; exit 1; }
 version="$(git -C "$here" rev-parse --short=10 HEAD)"
 "$here/../check-on-vm.sh" "$vm"

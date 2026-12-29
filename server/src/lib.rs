@@ -7,6 +7,7 @@ pub mod api;
 pub mod backup;
 pub mod dashboard;
 pub mod discord;
+mod docs;
 pub mod github;
 pub mod limit;
 pub mod lobby;

@@ -14,6 +14,7 @@ axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 getrandom = "0.4"
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 reqwest = { version = "0.13", default-features = false, features = ["form", "json", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

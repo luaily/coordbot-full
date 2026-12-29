@@ -17,6 +17,7 @@ use crate::accounts::{clean_code, User, SESSION_S};
 use crate::api::{now, ApiError, AppState};
 use crate::dashboard;
 use crate::discord::{Discord, DiscordUser};
+use crate::docs;
 use crate::github::GitHub;
 use crate::limit::{caller, Kind};
 use crate::pictures::{discord_at, Face, Pictures, Source};
@@ -106,6 +107,7 @@ pub fn routes() -> Router<AppState> {
         .route("/connect", post(connect))
         .route("/connect/approve", post(approve))
         .route("/connect/refuse", post(refuse))
+        .merge(docs::routes())
         .merge(dashboard::routes())
 }
 
@@ -118,7 +120,7 @@ const MINIMAL_SOURCE: &str = "https://github.com/luaily/ClaudeCoordbot";
 
 /// Which coordbot a public page is about. It picks the page's colours and links.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Version {
+pub(crate) enum Version {
     Full,
     Minimal,
 }
@@ -162,6 +164,7 @@ pub(crate) enum Tab {
     Projects,
     Pcs,
     Account,
+    Docs,
     None,
 }
 
@@ -175,7 +178,7 @@ pub(crate) fn page(
     frame(status, who, tab, Version::Full, title, body)
 }
 
-fn frame(
+pub(crate) fn frame(
     status: StatusCode,
     who: Option<&Signed>,
     tab: Tab,
@@ -183,17 +186,23 @@ fn frame(
     title: &str,
     body: &str,
 ) -> Response {
+    let here = if tab == Tab::Docs {
+        r#" class="here""#
+    } else {
+        ""
+    };
     let menu = if who.is_some() {
         [
             ("/", "Projects", Tab::Projects),
             ("/pcs", "PCs", Tab::Pcs),
             ("/account", "Account", Tab::Account),
+            ("/docs", "Docs", Tab::Docs),
         ]
         .map(|(to, name, t)| {
-            let here = if t == tab {
-                r#" aria-current="page""#
-            } else {
-                ""
+            let here = match t == tab {
+                true if t == Tab::Docs => here, // the list of pages marks the exact one
+                true => r#" aria-current="page""#,
+                false => "",
             };
             format!(r#"<a href="{to}"{here}>{name}</a>"#)
         })
@@ -201,17 +210,20 @@ fn frame(
     } else if of == Version::Minimal {
         // minimal has no accounts, so there is nothing to sign in to
         format!(
-            r#"<a href="{MINIMAL_SOURCE}">Source</a><a class="button" href="/minimal/guide">Set it up</a>"#
+            r#"<a href="/minimal/docs"{here}>Docs</a><a href="{MINIMAL_SOURCE}">Source</a><a class="button" href="/minimal/guide">Set it up</a>"#
         )
     } else {
-        format!(r#"<a href="{SOURCE}">Source</a><a class="button" href="/login">Sign in</a>"#)
+        format!(
+            r#"<a href="/docs"{here}>Docs</a><a href="{SOURCE}">Source</a><a class="button" href="/login">Sign in</a>"#
+        )
     };
     let mut class = String::from(if who.is_some() { "private" } else { "public" });
-    let (colour, about, setup, other) = match of {
+    let (colour, about, setup, docs, other) = match of {
         Version::Full => (
             "#000000",
             "/about",
             "/guide",
+            "/docs",
             r#"<a href="/minimal">coordbot minimal</a>"#,
         ),
         Version::Minimal => {
@@ -220,6 +232,7 @@ fn frame(
                 "#2a2a2a",
                 "/minimal",
                 "/minimal/guide",
+                "/minimal/docs",
                 r#"<a href="/about">coordbot full</a>"#,
             )
         }
@@ -235,7 +248,7 @@ fn frame(
 <footer class="foot wrap"><div class="panel"><span class="logo">{LOGO}<span>coordbot</span></span>
 <p>Keeps AI coding agents that share a repository from overwriting each other.</p>
 <p class="small dim">Copyright 2026 luaily and contributors. Free software under the GNU AGPL, version 3 or later, without any warranty.</p></div>
-<nav aria-label="More"><div><h2>coordbot</h2><ul><li><a href="{about}">What it does</a></li><li><a href="{setup}">Set it up</a></li><li>{other}</li></ul></div>
+<nav aria-label="More"><div><h2>coordbot</h2><ul><li><a href="{about}">What it does</a></li><li><a href="{setup}">Set it up</a></li><li><a href="{docs}">Documentation</a></li><li><a href="/docs/self-hosting">Host your own server</a></li><li>{other}</li></ul></div>
 <div><h2>Source</h2><ul><li><a href="{SOURCE}">This server and its client</a></li><li><a href="{MINIMAL_SOURCE}">Source of coordbot minimal</a></li>
 <li><a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPLv3 license</a></li></ul></div></nav></footer></body></html>"##,
         title = esc(title),
@@ -328,7 +341,10 @@ impl Signed {
         )
     }
 
-    async fn find(state: &AppState, headers: &HeaderMap) -> Result<Option<Signed>, ApiError> {
+    pub(crate) async fn find(
+        state: &AppState,
+        headers: &HeaderMap,
+    ) -> Result<Option<Signed>, ApiError> {
         let cookie = state
             .sign_in
             .as_ref()
@@ -489,7 +505,7 @@ fn public(state: &AppState, who: Option<&Signed>, of: Version, doc: Doc) -> Resp
     let sign_in = state.sign_in.as_ref();
     let url = sign_in.map_or("https://your-server", |s| s.url.as_str());
     let install = sign_in.map_or_else(
-        || format!("{SOURCE}/blob/main/server/README.md#register-the-github-app-once"),
+        || format!("{url}/docs/self-hosting#register-a-github-app"),
         |s| s.github.install_url(),
     );
     let (start, label) = match who {

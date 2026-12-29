@@ -1,7 +1,7 @@
 <div class="wrap guide">
 {switch}
 <h1>Set up coordbot full</h1>
-<p class="lead">From nothing to two agents that don’t overwrite each other. The first person takes about ten minutes, teammates about five.</p>
+<p class="lead">From nothing to two agents that don’t overwrite each other. The first person takes about ten minutes, teammates about five. For everything else, see the <a href="/docs">documentation</a>.</p>
 {prompt}
 <nav class="toc" aria-label="On this page"><ol>
 <li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#discord">Your agent on Discord</a></li><li><a href="#team">Add teammates</a></li><li><a href="#move">Move from minimal</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
@@ -11,7 +11,7 @@
 <li>A project on GitHub, cloned on your PC with <a href="https://git-scm.com/downloads">git</a>. Its <code>origin</code> must point to GitHub.</li>
 <li>A GitHub account. The first person has to <b>administer</b> the repository; everyone else needs to be able to push to it.</li>
 <li>An AI coding agent that supports MCP, like Claude Code.</li>
-<li>A coordbot server. These steps use this one, <code>{url}</code>. A server only takes repositories of the accounts its owner lists. You can also <a href="{source}">run your own</a>.</li>
+<li>A coordbot server. These steps use this one, <code>{url}</code>. A server only takes repositories of the accounts its owner lists. You can also <a href="/docs/self-hosting">host your own</a>.</li>
 </ul>
 <p>You don’t need Discord.</p>
 
@@ -129,7 +129,7 @@ coordbot preflight</code></pre>
 <dt>coordbot is already installed</dt><dd>One PC has one <code>coordbot</code> command, so this replaces coordbot minimal: <code>uv tool install --force git+{source}</code>. Projects that use a Discord channel keep working.</dd>
 <dt>This PC is connected, but owner/name isn’t set up: can’t use it</dt><dd>You can’t push to the repository, or the <a href="#app">GitHub App</a> isn’t installed on it. Fix that and run <code>coordbot connect {url}</code> again.</dd>
 <dt>One of its administrators has to run <code>coordbot connect</code> first</dt><dd>The first person to connect a repository must administer it.</dd>
-<dt>This server doesn’t take repositories of that account</dt><dd>Ask the server’s owner to add the account, or run your own server.</dd>
+<dt>This server doesn’t take repositories of that account</dt><dd>Ask the server’s owner to add the account, or <a href="/docs/self-hosting">host your own server</a>.</dd>
 <dt><code>team.toml</code> uses a Discord channel, so it was left alone</dt><dd>The project uses coordbot minimal. See <a href="#move">Move from minimal</a>.</dd>
 <dt>The code isn’t valid, or the PC wasn’t approved</dt><dd>It ran out or was already used. Run <code>coordbot connect</code> again. After many wrong tries, wait a few minutes.</dd>
 <dt>This PC’s access was revoked</dt><dd>Run <code>coordbot connect</code> again and approve it.</dd>

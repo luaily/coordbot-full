@@ -1,6 +1,6 @@
 # coordbot-server
 
-The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, sign-in with GitHub, and the website with everyone's dashboard. The pages' styles, script and fonts are in `web/` and end up inside the binary. How to put it on a server is under [Deploy](#deploy).
+The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, sign-in with GitHub, and the website with everyone's dashboard. The pages' styles, script and fonts are in `web/` and end up inside the binary. To run your own, see [Host your own server](../docs/self-hosting.md).
 
 ## Build and test
 
@@ -12,77 +12,15 @@ server/check-on-vm.sh user@host
 
 It copies the code over, runs the linter, tests and release build, and leaves the program in `~/coordbot-build` on the VM. Build on a system whose glibc is not newer than production's (Debian 13 has 2.41).
 
-## Register the GitHub App (once)
+## Run and deploy
 
-Open <https://github.com/settings/apps/new> with the account that will own it.
+[Host your own server](../docs/self-hosting.md) covers the GitHub App, sign-in with Discord, all settings and the installation. [Operate a server](../docs/operate-server.md) covers updates, backups and restoring them.
 
-| Field | Value |
-| --- | --- |
-| GitHub App name | anything unused, like `coordbot-yourname` |
-| Homepage URL | the repository or your server's address |
-| Callback URL | `https://your-server/callback`, and `http://127.0.0.1:8787/callback` for testing |
-| Expire user authorization tokens | leave on |
-| Request user authorization during installation, Enable Device Flow | off |
-| Webhook: Active | off |
-| Repository permissions | **Metadata: Read-only**. Nothing else |
-| Where can this GitHub App be installed? | **Any account**, or teammates may be unable to sign in. `COORDBOT_REPO_OWNERS` decides whose repositories the server takes |
+To try the server on a VM, add `COORDBOT_DEV=1`, set `COORDBOT_URL=http://127.0.0.1:8787`, add `http://127.0.0.1:8787/callback` to the App's callback URLs, and forward the port from your own computer: `ssh -N -L 8787:127.0.0.1:8787 user@vm`. The database is `coordbot.db` unless `COORDBOT_DB` names another.
 
-After creating it: note the **Client ID**, press **Generate a new client secret**, and under *Private keys* press **Generate a private key** (it downloads a `.pem` file). Optional: under *Permissions*, *Account permissions*, set **Email addresses** to *Read-only*. Then people whose GitHub address is private get their Gravatar too. Then use **Install App** to add it to the repositories that should use coordbot. Signing in doesn't do that: until it's installed, `coordbot connect` can't set up the project.
+## Documentation on the website
 
-The secret and the key belong only on the server, in files only its user can read (`chmod 600`). Never commit them or paste them into a chat.
-
-## Sign-in with Discord (optional)
-
-People always start with GitHub, because it decides which projects they can use. On their account page they can link Discord, and after that either one signs them in. To turn it on, make an application at <https://discord.com/developers/applications>. Under **OAuth2**, add the redirect `https://your-server/callback/discord` and copy the client ID and client secret. It needs no bot and no other permission. Discord tells us the person's name, id and picture (scope `identify`).
-
-## Run
-
-| Setting | Meaning |
-| --- | --- |
-| `COORDBOT_DB` | database file (default `coordbot.db`) |
-| `COORDBOT_LISTEN` | loopback address (default `127.0.0.1:8787`) |
-| `COORDBOT_URL` | the address people open, like `https://coordbot.example.com`. Without it, sign-in is off |
-| `COORDBOT_REPO_OWNERS` | GitHub accounts whose repositories may use this server, like `alice,my-team` (`*` = everyone's) |
-| `COORDBOT_GITHUB_APP` | the name in the App's `github.com/apps/<name>` address |
-| `COORDBOT_GITHUB_CLIENT_ID` | the App's client ID |
-| `COORDBOT_GITHUB_SECRET_FILE` | file with the client secret |
-| `COORDBOT_GITHUB_KEY_FILE` | the downloaded `.pem` file |
-| `COORDBOT_DISCORD_CLIENT_ID` | optional: a Discord application's client ID, to let people sign in with Discord too |
-| `COORDBOT_DISCORD_SECRET_FILE` | file with that application's client secret |
-
-To try it on a VM, add `COORDBOT_DEV=1`, set `COORDBOT_URL=http://127.0.0.1:8787`, and forward the port from your own computer: `ssh -N -L 8787:127.0.0.1:8787 user@vm`.
-
-## Deploy
-
-For a Debian 13 server with `cloudflared` from [Cloudflare's packages](https://pkg.cloudflare.com/) and a login that may use `sudo`. From your own computer, with everything committed:
-
-```bash
-server/deploy/deploy.sh user@build-vm server
-```
-
-It checks and builds on the VM, copies the program over, saves the database, switches versions and waits for an answer. If none comes, it goes back to the version and data from before. The last three versions stay in `/opt/coordbot/releases`.
-
-The first time, three secrets are missing. Create a tunnel in the Cloudflare dashboard whose public hostname points to `http://127.0.0.1:8787`, copy the App's `.pem` file to the server, then run this there yourself:
-
-```bash
-sudo coordbot-secrets
-```
-
-| What | Where on the server |
-| --- | --- |
-| Settings and secrets | `/etc/coordbot` |
-| Database, and a copy per day for a week | `/var/lib/coordbot`, `/var/lib/coordbot/backups` |
-| Messages | `journalctl -u coordbot` (also `coordbot-tunnel`, `coordbot-backup`) |
-
-The copies are on the same disk: they help against mistakes, not against losing the server. To go back to one:
-
-```bash
-sudo systemctl stop coordbot
-sudo -u coordbot sh -c 'cd /var/lib/coordbot && rm -f coordbot.db-wal coordbot.db-shm && cp backups/<copy>.db coordbot.db'
-sudo systemctl start coordbot
-```
-
-The server takes no new projects once the database reaches 1 GB, so everything stays under 10 GB.
+The pages under `/docs` come from [`docs/`](../docs/README.md), and those under `/minimal/docs` from `web/minimal-docs/`. The latter is a copy: change them in minimal's repository, then run `server/update-minimal-docs.sh path/to/ClaudeCoordbot`. New pages also go in the lists at the top of `src/docs.rs`. A test checks every link between pages.
 
 ## Connect a PC
 

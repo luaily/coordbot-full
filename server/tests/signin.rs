@@ -987,6 +987,34 @@ async fn both_versions_have_a_page_and_a_guide() {
     }
 }
 
+#[tokio::test]
+async fn both_versions_have_documentation() {
+    let w = world().await;
+    let mut nobody = Browser::new(&w);
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    for b in [&mut nobody, &mut alice] {
+        for (path, says) in [
+            ("/docs", "coordbot full documentation"),
+            ("/docs/self-hosting", "Host your own server"),
+            ("/docs/quickstart", "Install the GitHub App"),
+            ("/minimal/docs", "coordbot minimal documentation"),
+            ("/minimal/docs/quickstart", "Create your bot"),
+        ] {
+            let (status, _, page) = b.get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(page.contains(says), "{path}");
+            assert!(page.contains(&format!(r#"<a href="{path}" aria-current="page">"#)));
+        }
+        for path in [
+            "/docs/nothing",
+            "/docs/README",
+            "/minimal/docs/self-hosting",
+        ] {
+            assert_eq!(b.get(path).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+}
+
 impl Browser<'_> {
     /// Goes to Discord and back. Returns where that ended and the page.
     async fn discord(&mut self, start: &str) -> (StatusCode, String, String) {

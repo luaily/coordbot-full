@@ -51,6 +51,30 @@
   }
 })();
 
+// The documentation: a button to copy each block of code.
+(() => {
+  if (!navigator.clipboard) return;
+  for (const code of document.querySelectorAll(".docs pre > code")) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "copy";
+    button.textContent = "Copy";
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(code.textContent.trimEnd());
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Couldn’t copy";
+      }
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    });
+    const box = document.createElement("div");
+    box.className = "code";
+    code.parentElement.replaceWith(box);
+    box.append(code.parentElement, button);
+  }
+})();
+
 // The public page: plays the sample once it is in view, and lets people stop all movement.
 (() => {
   const demo = document.getElementById("demo");

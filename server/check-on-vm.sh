@@ -9,7 +9,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="${COORDBOT_BUILD_DIR:-coordbot-build}" # in the VM user's home folder
 
 ssh "$host" "mkdir -p $dir/server/target"
-rsync -a --delete --exclude target "$root/server" "$root/shared" "$host:$dir/"
+rsync -a --delete --exclude target "$root/server" "$root/shared" "$root/docs" "$host:$dir/"
 # Lint, tests and the release build run side by side (lint has its own folder, so none of them wait).
 ssh "$host" "cd $dir/server && bash -s" <<'REMOTE'
 source ~/.cargo/env 2>/dev/null || PATH="$HOME/.cargo/bin:$PATH"
