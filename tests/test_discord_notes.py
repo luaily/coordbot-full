@@ -53,12 +53,14 @@ def setup(alice, monkeypatch):
 
 def test_only_descriptions_reach_discord(alice, server):
     use_discord(alice, server)
-    alice.run("plan", "rework the parser", "--files", "src/secret_name.py")
+    change = alice.run("plan", "rework the parser", "--files", "src/secret_name.py")["change"]
     alice.run("lock", "src/secret_name.py", "--reason", "tidy src/secret_name.py @everyone")
     alice.run("contact", "bob-agent", "the words of a message", "--kind", "question", "--user-approved")
     alice.run("done", "parser is faster", "--files", "src/secret_name.py", "--commit", "abc1234")
     assert [c for c, _ in server.posts] == [CHANNEL] * 4
     texts = [b["content"] for _, b in server.posts]
+    assert all(t.endswith(f" · `{change}`") for t in texts)
+    texts = [t.removesuffix(f" · `{change}`") for t in texts]
     assert texts == ["**alice-agent** plans to change 1 file: rework the parser",
                      "**alice-agent** locked 1 file: tidy a file @everyone",
                      "**alice-agent** sent a message to bob-agent",

@@ -160,8 +160,8 @@ class FakeServer:
             self.locks = [lk for lk in self.locks if lk["path"] != p]
             self.locks.append({"id": len(self.events) + 100, "path": p, "reason": b["reason"], "user": pc[1],
                                "pc": "laptop", "pc_id": pc[0], "agent": b["agent"], "session": b["session"],
-                               "created_at": now, "expires_at": now + b["ttl_minutes"] * 60})
-        ev = await self._event(pc, b, "lock", text=b["reason"], paths=b["paths"])
+                               "change": b.get("change"), "created_at": now, "expires_at": now + b["ttl_minutes"] * 60})
+        ev = await self._event(pc, b, "lock", text=b["reason"], paths=b["paths"], change=b.get("change"))
         return web.json_response({"ok": True, "locks": [], "event_id": ev["id"]})
 
     async def release(self, req):
@@ -171,7 +171,7 @@ class FakeServer:
         self.locks = [lk for lk in self.locks if lk not in gone]
         paths = [lk["path"] for lk in gone]
         if paths:
-            await self._event(pc, b, "release", text=b["reason"], paths=paths)
+            await self._event(pc, b, "release", text=b["reason"], paths=paths, change=b.get("change"))
         return web.json_response({"ok": True, "released": paths})
 
     async def add(self, req):
@@ -180,7 +180,7 @@ class FakeServer:
             return web.json_response({"ok": False, "error": "paths must be inside the project"}, status=400)
         old = next((e for e in self.events if e.get("client_id") == b["client_id"]), None)
         ev = old or await self._event(pc, b, b["type"], text=b["text"], paths=b["paths"],
-                                      client_id=b["client_id"], **b["details"])
+                                      client_id=b["client_id"], change=b.get("change"), **b["details"])
         return web.json_response({"ok": True, "event_id": ev["id"], "new": old is None})
 
     async def listing(self, req):

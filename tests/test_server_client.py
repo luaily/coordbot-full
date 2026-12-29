@@ -119,6 +119,22 @@ def test_every_message_type_is_accepted(pair):
     assert f"defense {d}" in texts and f"merge {d}" in texts
 
 
+def test_one_change_id_from_plan_to_done(pair):
+    alice, bob = pair
+    d = uuid.uuid4().hex[:8]
+    change = alice.run("plan", f"roof {d}", "--files", f"{d}/a")["change"]
+    assert alice.run("lock", f"{d}/a", f"{d}/b", "--reason", "roof")["change"] == change
+    assert [lk["change"] for lk in bob.run("status")["locks"] if lk["file"].startswith(d)] == [change] * 2
+    assert bob.run("lock", f"{d}/a", "--reason", "mine", code=2)["conflicts"][0]["change"] == change
+    alice.run("done", "roof done", "--files", f"{d}/a")
+    assert alice.run("git", "push", "main")["change"] == change  # still holds b
+    alice.run("release", "--all")
+    got = bob.run("log", "--change", change)["actions"]
+    assert [e["type"] for e in got] == ["plan", "lock", "done", "release", "git", "release"]
+    assert alice.run("lock", f"{d}/c", "--reason", "door")["change"] != change
+    alice.run("release", "--all")
+
+
 def test_live_connection_sees_changes(pair):
     alice, bob = pair
     d = uuid.uuid4().hex[:8]

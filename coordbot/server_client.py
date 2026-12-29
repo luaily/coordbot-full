@@ -22,7 +22,7 @@ from .db import Database
 from .discord_notes import DiscordNotes, bot_key
 from .locks import Lock
 from .problems import ConnectionProblem
-from .protocol import CONTACT_KINDS, CONTEXT_KINDS, DECISIONS, GIT_ACTIONS, MAX_BRANCH, MAX_NAME, TYPES, CoordEvent
+from .protocol import CONTACT_KINDS, CONTEXT_KINDS, DECISIONS, GIT_ACTIONS, MAX_BRANCH, MAX_NAME, TYPES, CoordEvent, valid_change_id
 
 MAX_TEXT = 1000  # characters; the server allows 4096 bytes and a character takes at most 4
 PAGE = 200  # events per request
@@ -167,7 +167,8 @@ class ServerSession:
     def _lock(self, lk: dict[str, Any], shift: float = 0) -> Lock:
         return Lock(int(lk["id"]), _clean(lk["path"], 260), author_id(lk["pc_id"], lk["session"]),
                     _clean(lk["agent"], MAX_NAME), str(lk["id"]), _clean(lk["reason"], MAX_TEXT),
-                    lk["created_at"] + shift, lk["expires_at"] + shift, None, _clean(lk["user"], MAX_NAME))
+                    lk["created_at"] + shift, lk["expires_at"] + shift, None, _clean(lk["user"], MAX_NAME),
+                    valid_change_id(lk.get("change")) or "")
 
     def ingest(self, e: dict[str, Any]) -> bool:
         """Store one event. Its text is data only; nothing here acts on it."""
@@ -184,7 +185,8 @@ class ServerSession:
         ev = CoordEvent(type_, _clean(e["agent"], MAX_NAME), str(id_), files, _clean(e.get("text"), MAX_TEXT + 100),
                         None, _clean(e.get("commit"), 100) or None, False, ts, one_of("kind", kinds),
                         one_of("action", GIT_ACTIONS), _clean(e.get("branch"), MAX_BRANCH) or None,
-                        _clean(e.get("to"), MAX_NAME) or None, None, one_of("decision", DECISIONS))
+                        _clean(e.get("to"), MAX_NAME) or None, None, one_of("decision", DECISIONS),
+                        valid_change_id(e.get("change")))
         self.db.insert_event(id_, author, ev, ts)
         if author == self.own_id:
             self.db.insert_own_action(id_, type_, ev.text, list(files), ev.commit, ts)
@@ -196,29 +198,31 @@ class ServerSession:
         return True
 
     # ----- locks -----
-    async def lock(self, files: list[str], reason: str, ttl: int) -> list[Lock]:
+    async def lock(self, files: list[str], reason: str, ttl: int, change: str | None = None) -> list[Lock]:
         """Take all of `files`, or none: returns the locks in the way (empty = granted)."""
         await self.flush()  # a release waiting in the queue must not undo this lock later
         status, data = await self.api.call("POST", f"{self.base}/locks", {
-            **self.who, "paths": files, "reason": _clean(reason, MAX_TEXT), "ttl_minutes": ttl})
+            **self.who, "paths": files, "reason": _clean(reason, MAX_TEXT), "ttl_minutes": ttl, "change": change})
         if status == 409:
             return [self._lock(lk) for lk in data["conflicts"]]
-        self.notes.add("lock", reason, files)
+        self.notes.add("lock", reason, files, change=change)
         await self.notes.send()
         await self._refresh()
         return []
 
-    async def release(self, files: list[str], all_: bool, every_session: bool, reason: str) -> list[str] | None:
+    async def release(self, files: list[str], all_: bool, every_session: bool, reason: str,
+                      change: str | None = None) -> list[str] | None:
         """Release our locks. Returns what was released, or None when it is queued."""
         done = await self._deliver("release", {**self.who, "paths": [] if all_ else files, "all": all_,
-                                               "every_session": every_session, "reason": _clean(reason, MAX_TEXT)})
+                                               "every_session": every_session, "reason": _clean(reason, MAX_TEXT), "change": change})
         return None if done is None else [_clean(p, 260) for p in done.get("released", [])]
 
     # ----- messages -----
-    async def post_event(self, type_: str, text: str, files: list[str], **details: Any) -> dict[str, Any]:
+    async def post_event(self, type_: str, text: str, files: list[str], change: str | None = None,
+                         **details: Any) -> dict[str, Any]:
         done = await self._deliver("event", {
             **self.who, "type": type_, "text": _clean(text, MAX_TEXT), "paths": files,
-            "client_id": uuid.uuid4().hex, "details": {k: v for k, v in details.items() if v}})
+            "client_id": uuid.uuid4().hex, "change": change, "details": {k: v for k, v in details.items() if v}})
         return {"message_id": (done or {}).get("event_id"), "files": files, "queued": done is None}
 
     async def _deliver(self, kind: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -278,9 +282,9 @@ class ServerSession:
         try:
             _, data = await self.api.call("POST", self.base + ("/events" if kind == "event" else "/locks/release"), body)
             if age <= LATE_AFTER_S and kind == "release":
-                self.notes.add("release", body["reason"], data.get("released", []))
+                self.notes.add("release", body["reason"], data.get("released", []), change=body.get("change"))
             elif age <= LATE_AFTER_S and data.get("new", True):
-                self.notes.add(body["type"], body["text"], body["paths"], body["details"])
+                self.notes.add(body["type"], body["text"], body["paths"], body["details"], body.get("change"))
             return data
         except ServerProblem as exc:
             if exc.unreachable or exc.status in (401, 403, 404):

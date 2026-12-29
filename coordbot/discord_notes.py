@@ -24,7 +24,8 @@ NO_EMBEDS = 1 << 2
 GIT = {"pull": "pulled", "push": "pushed", "branch": "switched branch", "merge": "merged"}
 
 
-def describe(agent: str, type_: str, text: str, paths: list[str], details: dict[str, Any]) -> str | None:
+def describe(agent: str, type_: str, text: str, paths: list[str], details: dict[str, Any],
+             change: str | None = None) -> str | None:
     """One line about an event, or None if it isn't worth one. Everything about the content is left out."""
     files = f" {len(paths)} file{'s' if len(paths) != 1 else ''}" if paths else ""
     said = ""
@@ -50,7 +51,7 @@ def describe(agent: str, type_: str, text: str, paths: list[str], details: dict[
     said = " ".join(said.split())
     if len(said) > MAX_TEXT:
         said = said[:MAX_TEXT - 1] + "…"
-    return f"**{agent}** {did}" + (f": {said}" if said else "")
+    return f"**{agent}** {did}" + (f": {said}" if said else "") + (f" · `{change}`" if change else "")
 
 
 async def post(token: str, channel: int, text: str) -> str | None:
@@ -82,8 +83,9 @@ class DiscordNotes:
         self._client: Any = None
         self._task: asyncio.Task[None] | None = None
 
-    def add(self, type_: str, text: str, paths: list[str], details: dict[str, Any] | None = None) -> None:
-        line = describe(self.agent, type_, text, paths, details or {}) if self.login else None
+    def add(self, type_: str, text: str, paths: list[str], details: dict[str, Any] | None = None,
+            change: str | None = None) -> None:
+        line = describe(self.agent, type_, text, paths, details or {}, change) if self.login else None
         if line:
             self._waiting.append(line)
 
