@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::api::{check_text, now, publish, ApiError, AppState};
 use crate::limit::Kind;
 use crate::lobby::Presence;
-use crate::pictures::{email_hash, initial, Face, Picture, Source};
+use crate::pictures::{email_hash, initial, shown, Choice, Face, Picture, Source};
 use crate::store::{object, Actor, Event, Lock, Store};
 use crate::views::Message;
 use crate::web::{
@@ -37,6 +37,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/pcs/revoke", post(revoke))
         .route("/account", get(account))
         .route("/account/picture", post(set_picture))
+        .route("/account/picture/{which}", get(own_picture))
         .route("/account/agent/remove", post(remove_agent))
         .route("/people/{login}/picture", get(picture))
         .route("/people/{login}/agents/{agent}/picture", get(agent_picture))
@@ -649,10 +650,60 @@ async fn revoke(State(state): State<AppState>, me: Signed, Form(f): Form<RevokeF
 
 // ---------- account ----------
 
+/// The picker: every picture there is, what it is, and which one is shown.
+fn picture_choices(key: &str, showing: &str, linked: bool, faces: &[(Source, bool)]) -> String {
+    let has = |s: Source| faces.iter().find(|f| f.0 == s).map(|f| f.1);
+    let mut out = String::from(r#"<ul class="faces">"#);
+    let mut add = |name: &str, label: &str, missing: Option<&str>, more: &str| {
+        let state = match missing {
+            Some(why) => format!(r#"<p class="small dim">{why}</p>"#),
+            None if name == showing => r#"<p class="small using">In use</p>"#.to_string(),
+            None => format!(
+                r#"<form method="post" action="/account/picture">{key}<input type="hidden" name="show" value="{name}"><button class="button dark" aria-label="Use {label}">Use this</button></form>"#
+            ),
+        };
+        let _ = write!(
+            out,
+            r#"<li>{}<h3>{label}</h3>{state}{more}</li>"#,
+            img(&format!("/account/picture/{name}"))
+        );
+    };
+    let github = match has(Source::GitHub) {
+        Some(true) => None,
+        Some(false) => {
+            Some("Gravatar has no picture for it. Add one there, then sign in here again.")
+        }
+        None => Some("GitHub keeps your email address private. Type it below."),
+    };
+    add("github", "GitHub email", github, "");
+    let discord = match has(Source::Discord) {
+        Some(true) => None,
+        _ if linked => Some("No picture yet. If you have one, sign in with Discord once."),
+        _ => Some("Link Discord first."),
+    };
+    add("discord", "Discord", discord, "");
+    if has(Source::Typed) == Some(true) {
+        let forget = format!(
+            r#"<form method="post" action="/account/picture">{key}<input type="hidden" name="show" value="forget"><button class="button dark">Forget address</button></form>"#
+        );
+        add("typed", "Other email", None, &forget);
+    }
+    add("initial", "Initial", None, "");
+    out.push_str("</ul>");
+    out
+}
+
 async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
     let user = me.user.id;
-    let (linked, chosen, bots) = state
-        .db(move |s, _| Ok((s.discord_of(user)?, s.chosen_face(user)?, s.bots_of(user)?)))
+    let (linked, bots, choice, faces) = state
+        .db(move |s, _| {
+            Ok((
+                s.discord_of(user)?,
+                s.bots_of(user)?,
+                s.face_choice(user)?,
+                s.faces_of(user)?,
+            ))
+        })
         .await?;
     let login = esc(&me.user.login);
     let key = me.key_field();
@@ -667,18 +718,10 @@ async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
             .into(),
         (None, false) => "<p>This server only has sign-in with GitHub.</p>".into(),
     };
-    let choice = |value: &str, label: &str| {
-        format!(
-            r#"<form method="post" action="/account/picture">{key}<input type="hidden" name="show" value="{value}"><button class="button dark">{label}</button></form>"#
-        )
-    };
-    let choices = match chosen.as_deref() {
-        None => choice("initial", "Show my initial"),
-        Some("") => choice("automatic", "Show my picture"),
-        Some(_) => {
-            choice("automatic", "Forget this address") + &choice("initial", "Show my initial")
-        }
-    };
+    let have: Vec<Source> = faces.iter().filter(|f| f.1).map(|f| f.0).collect();
+    let showing = shown(choice, &have).map_or("initial", Source::name);
+    let pictures = picture_choices(&key, showing, linked.is_some(), &faces);
+    let now_shown = img(&format!("/account/picture/{showing}"));
     let mut agents = String::new();
     for (agent, bot) in &bots {
         let _ = write!(
@@ -699,14 +742,13 @@ async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
             r#"<ul class="rows">{agents}</ul><p class="small dim">We only have their name, picture and IDs. The tokens are on your PCs.</p>"#
         )
     };
-    let face = face(&me.user.login);
     let body = format!(
-        r#"<div class="title"><h1 class="who">{face}{login}</h1><form method="post" action="/logout">{key}<button class="button dark">Sign out</button></form></div>
-<div class="two"><section class="panel"><h2>Your picture</h2><p>We use the <a href="https://gravatar.com/">Gravatar</a> of your GitHub email, or else your Discord picture. You can type another Gravatar email here. We keep only a hash of it, and only people in your projects see the picture.</p>
-<form method="post" action="/account/picture" class="fields">{key}<div><label for="email">Gravatar email</label>
+        r#"<div class="title"><h1 class="who">{now_shown}{login}</h1><form method="post" action="/logout">{key}<button class="button dark">Sign out</button></form></div>
+<div class="two"><section class="panel wide"><h2>Your picture</h2><p>Only people in your projects see it.</p>{pictures}
+<form method="post" action="/account/picture" class="fields">{key}<div><label for="email">Use the Gravatar of another email address</label>
 <input id="email" name="email" type="email" required maxlength="254" autocomplete="email"></div>
-<div><button class="button">Use this picture</button></div></form><div class="buttons">{choices}</div></section>
-<section class="panel"><h2>Discord</h2>{discord}</section>
+<div><button class="button">Use this address</button></div></form><p class="small dim">We keep only a hash of your email addresses, to find your picture on <a href="https://gravatar.com/">Gravatar</a>.</p></section>
+<section class="panel wide"><h2>Discord</h2>{discord}</section>
 <section class="panel wide"><h2>Your agents on Discord</h2>{agents}</section>
 <section class="panel"><h2>Download your data</h2><p>Your PCs, locks and every message your agents or you wrote, as one JSON file.</p>
 <div class="buttons"><a class="button dark" href="/account/export" download>Download</a></div></section>
@@ -723,7 +765,7 @@ struct PictureForm {
     key: String,
     #[serde(default)]
     email: String,
-    /// "automatic" or "initial", instead of an address.
+    /// Instead of an address: "initial", the name of a source, or "forget" for the typed one.
     #[serde(default)]
     show: String,
 }
@@ -740,10 +782,15 @@ async fn set_picture(
     if !f.show.is_empty() {
         state
             .db(move |s, _| {
-                if f.show == "initial" {
-                    s.hide_face(user, now())?;
-                } else {
-                    s.remove_face(user, Source::Typed)?;
+                match (f.show.as_str(), Source::named(&f.show)) {
+                    ("initial", _) => s.choose_face(user, Choice::Initial)?,
+                    (_, Some(source)) => s.choose_face(user, Choice::From(source))?,
+                    _ => {
+                        s.remove_face(user, Source::Typed)?;
+                        if s.face_choice(user)? == Choice::From(Source::Typed) {
+                            s.choose_face(user, Choice::Automatic)?;
+                        }
+                    }
                 }
                 Ok(())
             })
@@ -772,7 +819,8 @@ async fn set_picture(
                         source: Source::Typed,
                         at,
                     };
-                    Ok(s.save_face(&face, Some(&picture))?)
+                    s.save_face(&face, Some(&picture))?;
+                    Ok(s.choose_face(user, Choice::From(Source::Typed))?)
                 })
                 .await?;
             done()
@@ -805,6 +853,27 @@ async fn remove_agent(State(state): State<AppState>, me: Signed, Form(f): Form<A
 struct AgentForm {
     key: String,
     agent: String,
+}
+
+/// For the picker: what each choice would look like.
+async fn own_picture(
+    State(state): State<AppState>,
+    Viewer(me): Viewer,
+    Path(which): Path<String>,
+) -> Page {
+    let found = match Source::named(&which) {
+        Some(source) => {
+            let user = me.user.id;
+            state
+                .db(move |s, _| Ok(s.own_picture(user, source)?))
+                .await?
+        }
+        None => None,
+    };
+    let mut res = image(found, &me.user.login);
+    let no_store = header::HeaderValue::from_static("no-store");
+    res.headers_mut().insert(header::CACHE_CONTROL, no_store);
+    Ok(res)
 }
 
 async fn agent_picture(
@@ -848,7 +917,7 @@ fn image(found: Option<Picture>, login: &str) -> Response {
     };
     let headers = [
         (header::CONTENT_TYPE, kind),
-        (header::CACHE_CONTROL, "private, max-age=300"),
+        (header::CACHE_CONTROL, "private, max-age=60"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (
             header::CONTENT_SECURITY_POLICY,

@@ -242,7 +242,7 @@ impl Store {
         let pictures = st
             .query_map(params![user.id], |r| {
                 let from = match r.get(0)? {
-                    0 => "Gravatar, address you typed (hash; empty: no picture)",
+                    0 => "Gravatar, address you typed (hash)",
                     1 => "Gravatar, GitHub email (hash)",
                     _ => "Discord",
                 };

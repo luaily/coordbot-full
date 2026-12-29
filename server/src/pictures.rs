@@ -1,7 +1,8 @@
 //! Pictures of people and of their agents.
 //!
-//! A person's picture is the first of these that exists: the Gravatar of an address they typed, the
-//! Gravatar of their GitHub email address, their Discord picture, their initial. An agent shows the
+//! A person picks their picture on the account page. Until then, or while the picked one is missing,
+//! it is the first of these that exists: the Gravatar of an address they typed, the Gravatar of their
+//! GitHub email address, their Discord picture, their initial. An agent shows the
 //! picture of its Discord bot, or else its person's.
 //!
 //! The server fetches and serves them, so nobody who looks at a page contacts Gravatar or Discord.
@@ -27,6 +28,45 @@ pub enum Source {
     Typed = 0,
     GitHub = 1,
     Discord = 2,
+}
+
+impl Source {
+    pub const ALL: [Source; 3] = [Source::GitHub, Source::Discord, Source::Typed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Typed => "typed",
+            Source::GitHub => "github",
+            Source::Discord => "discord",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Source> {
+        Source::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    fn numbered(n: i64) -> Option<Source> {
+        Source::ALL.into_iter().find(|s| *s as i64 == n)
+    }
+}
+
+/// What the person picked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Automatic,
+    Initial,
+    From(Source),
+}
+
+const INITIAL: i64 = 3; // in the database, next to the numbers of `Source`
+
+/// Which of the pictures that exist is shown. None: the initial.
+pub fn shown(choice: Choice, have: &[Source]) -> Option<Source> {
+    match choice {
+        Choice::Initial => None,
+        Choice::From(s) if have.contains(&s) => Some(s),
+        _ => have.iter().copied().min_by_key(|s| *s as i64),
+    }
 }
 
 /// Where one picture is: a Gravatar hash, or "id/avatar" on Discord.
@@ -154,7 +194,7 @@ const MAY_SEE: &str = "(u.id = ?2 OR EXISTS (
    WHERE a.user_id = u.id AND b.user_id = ?2))";
 
 impl Store {
-    /// Notes where a person's picture is now. Returns what to fetch, if that changed.
+    /// Notes where a person's picture is now. Returns what to fetch, if we don't have it.
     pub fn note_face(
         &self,
         user: i64,
@@ -170,7 +210,7 @@ impl Store {
             "INSERT INTO faces (user_id, source, ref, checked_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (user_id, source) DO UPDATE
                SET ref = excluded.ref, image = NULL, checked_at = excluded.checked_at
-               WHERE ref <> excluded.ref",
+               WHERE ref <> excluded.ref OR image IS NULL",
             params![user, source as i64, at, now],
         )?;
         Ok((n > 0).then_some(Face { user, source, at }))
@@ -190,7 +230,6 @@ impl Store {
         Ok(())
     }
 
-    /// For `Typed` this also ends `hide_face`.
     pub fn remove_face(&self, user: i64, source: Source) -> Result<()> {
         self.conn.execute(
             "DELETE FROM faces WHERE user_id = ?1 AND source = ?2",
@@ -199,22 +238,64 @@ impl Store {
         Ok(())
     }
 
-    /// The person wants their initial: an empty address that wins over the other sources.
-    pub fn hide_face(&self, user: i64, now: i64) -> Result<()> {
-        self.note_face(user, Source::Typed, Some(String::new()), now)?;
+    pub fn choose_face(&self, user: i64, choice: Choice) -> Result<()> {
+        let n = match choice {
+            Choice::Automatic => {
+                self.conn
+                    .execute("DELETE FROM face_choices WHERE user_id = ?1", params![user])?;
+                return Ok(());
+            }
+            Choice::Initial => INITIAL,
+            Choice::From(source) => source as i64,
+        };
+        self.conn.execute(
+            "INSERT INTO face_choices (user_id, choice) VALUES (?1, ?2)
+             ON CONFLICT (user_id) DO UPDATE SET choice = excluded.choice",
+            params![user, n],
+        )?;
         Ok(())
     }
 
-    /// What the person chose: a typed address (its hash), "" for no picture, None for automatic.
-    pub fn chosen_face(&self, user: i64) -> Result<Option<String>> {
-        Ok(self
+    pub fn face_choice(&self, user: i64) -> Result<Choice> {
+        let n: Option<i64> = self
             .conn
             .query_row(
-                "SELECT ref FROM faces WHERE user_id = ?1 AND source = 0",
+                "SELECT choice FROM face_choices WHERE user_id = ?1",
                 params![user],
                 |r| r.get(0),
             )
-            .optional()?)
+            .optional()?;
+        Ok(match n {
+            Some(INITIAL) => Choice::Initial,
+            Some(n) => Source::numbered(n).map_or(Choice::Automatic, Choice::From),
+            None => Choice::Automatic,
+        })
+    }
+
+    /// The places we know for a person, and whether there is a picture.
+    pub fn faces_of(&self, user: i64) -> Result<Vec<(Source, bool)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT source, image IS NOT NULL FROM faces WHERE user_id = ?1")?;
+        let rows = st.query_map(params![user], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let all = rows.collect::<rusqlite::Result<Vec<(i64, bool)>>>()?;
+        Ok(all
+            .into_iter()
+            .filter_map(|(n, has)| Some((Source::numbered(n)?, has)))
+            .collect())
+    }
+
+    /// One of the person's own pictures, whichever is shown to others.
+    pub fn own_picture(&self, user: i64, source: Source) -> Result<Option<Picture>> {
+        let bytes = self
+            .conn
+            .query_row(
+                "SELECT image FROM faces WHERE user_id = ?1 AND source = ?2",
+                params![user, source as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(picture_of(bytes.flatten()))
     }
 
     /// `login`'s picture, if `viewer` may see it. The second value says where to look again; each
@@ -232,28 +313,23 @@ impl Store {
         );
         let mut st = self.conn.prepare(&sql)?;
         let mut rows = st.query(params![login, viewer])?;
-        let (mut found, mut again) = (None, Vec::new());
+        let (mut found, mut again) = (Vec::new(), Vec::new());
         while let Some(r) = rows.next()? {
-            let at: String = r.get(2)?;
-            if at.is_empty() {
-                return Ok((None, Vec::new()));
-            }
-            let source = match r.get(1)? {
-                0 => Source::Typed,
-                1 => Source::GitHub,
-                _ => Source::Discord,
+            let Some(source) = Source::numbered(r.get(1)?) else {
+                continue;
             };
             let picture = picture_of(r.get(3)?);
             // A new Discord picture has a new address, which only comes with the next sign-in.
             let settled = source == Source::Discord && picture.is_some();
+            let user = r.get(0)?;
             if !settled && r.get::<_, i64>(4)? <= now - FRESH_FOR_S {
                 again.push(Face {
-                    user: r.get(0)?,
+                    user,
                     source,
-                    at,
+                    at: r.get(2)?,
                 });
             }
-            found = found.or(picture);
+            found.extend(picture.map(|p| (user, source, p)));
         }
         for face in &again {
             self.conn.execute(
@@ -261,7 +337,13 @@ impl Store {
                 params![face.user, face.source as i64, now],
             )?;
         }
-        Ok((found, again))
+        let Some(user) = found.first().map(|f| f.0) else {
+            return Ok((None, again));
+        };
+        let have: Vec<Source> = found.iter().map(|f| f.1).collect();
+        let show = shown(self.face_choice(user)?, &have);
+        let picture = found.into_iter().find(|f| Some(f.1) == show).map(|f| f.2);
+        Ok((picture, again))
     }
 
     // ---------- the agents' Discord bots ----------
@@ -385,6 +467,19 @@ mod tests {
             assert_eq!(discord_at(7, bad), None, "{bad}");
         }
         assert_eq!(discord_at(-7, "ab"), None);
+    }
+
+    #[test]
+    fn which_picture_is_shown() {
+        use Source::{Discord, GitHub, Typed};
+        assert_eq!(shown(Choice::Automatic, &[Discord, GitHub]), Some(GitHub));
+        assert_eq!(
+            shown(Choice::From(Discord), &[Discord, GitHub]),
+            Some(Discord)
+        );
+        assert_eq!(shown(Choice::From(Discord), &[Typed, GitHub]), Some(Typed)); // it's gone
+        assert_eq!(shown(Choice::Initial, &[Discord]), None);
+        assert_eq!(shown(Choice::Automatic, &[]), None);
     }
 
     #[test]

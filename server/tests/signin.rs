@@ -1111,14 +1111,32 @@ async fn a_picture_comes_from_github_then_discord() {
     alice.discord("/account/discord/link").await;
     alice.sees(path, ">A</text>").await;
     let key = alice.key().await;
-    let form = [("key", key.as_str()), ("show", "automatic")];
+    for (show, expect) in [
+        ("discord", "discord"),
+        ("github", "public"),
+        ("typed", "typed"),
+    ] {
+        let form = [("key", key.as_str()), ("show", show)];
+        alice.post("/account/picture", &form).await;
+        alice.sees(path, expect).await;
+        let own = format!("/account/picture/{show}");
+        let (_, _, page) = alice.get("/account").await;
+        assert!(page.matches("In use").count() == 1 && page.matches(&own).count() == 2);
+        alice.sees(&own, expect).await;
+    }
+    // the address is forgotten: back to the usual order
+    let form = [("key", key.as_str()), ("show", "forget")];
     alice.post("/account/picture", &form).await;
     alice.sees(path, "public").await;
+    // unlinking Discord while its picture is picked
+    let form = [("key", key.as_str()), ("show", "discord")];
+    alice.post("/account/picture", &form).await;
 
     // unlinked: nothing of Discord stays
     alice
         .post("/account/discord/unlink", &[("key", &key)])
         .await;
+    alice.sees(path, "public").await;
     let (_, _, data) = alice.get("/account/export").await;
     assert!(!data.contains("a_1f") && !data.contains("example.com"));
 }

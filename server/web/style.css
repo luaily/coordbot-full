@@ -299,3 +299,7 @@ input::placeholder{color:#777}
 .online li::before{margin-top:.5rem}
 .who{display:flex;align-items:center;gap:1rem;overflow-wrap:anywhere}
 .who .face{width:4rem;height:4rem;margin:0;flex:none}
+.faces{list-style:none;margin:0;padding:0;align-self:stretch;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr));gap:.5rem}
+.faces li{display:grid;justify-items:start;align-content:start;gap:.6rem;padding:1rem;background:var(--well)}
+.faces .face{width:4rem;height:4rem;margin:0}
+.faces .using{color:var(--accent);min-height:2.4rem;display:flex;align-items:center}

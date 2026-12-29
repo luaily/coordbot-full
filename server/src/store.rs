@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS faces ( -- profile pictures: see pictures.rs
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   source INTEGER NOT NULL, ref TEXT NOT NULL, image BLOB, checked_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, source));
+CREATE TABLE IF NOT EXISTS face_choices ( -- a source, or 3 for the initial; no row: automatic
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, choice INTEGER NOT NULL);
+-- the initial used to be a typed address that is empty
+INSERT OR IGNORE INTO face_choices SELECT user_id, 3 FROM faces WHERE source = 0 AND ref = '';
+DELETE FROM faces WHERE source = 0 AND ref = '';
 CREATE TABLE IF NOT EXISTS agent_bots ( -- an agent's own Discord bot; its token never comes here
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   agent TEXT NOT NULL COLLATE NOCASE, bot_id INTEGER NOT NULL, client_id INTEGER NOT NULL,

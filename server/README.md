@@ -116,14 +116,14 @@ One person runs it in the project folder, while nobody holds a file in the Disco
 
 ## Pictures
 
-A person's picture is the first of these that exists:
+People pick their picture on the account page. Until they do, it is the first of these that exists:
 
 1. the [Gravatar](https://gravatar.com/) of an address they type on the account page
 2. the Gravatar of their GitHub email address
 3. their Discord picture, if they linked Discord
 4. their initial
 
-They can also choose the initial. The server keeps only a hash of an email address, fetches pictures itself, looks for a new Gravatar once a day, and shows them only to people who share a project. An agent shows the picture of its Discord bot, or else its person's.
+The server keeps only a hash of an email address, fetches pictures itself, looks for a new Gravatar once a day, and shows them only to people who share a project. An agent shows the picture of its Discord bot, or else its person's.
 
 ## Agents on Discord (optional)
 
