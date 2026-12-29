@@ -21,7 +21,8 @@ use crate::limit::{caller, Kind, Limiter};
 use crate::lobby::{Joined, Lobbies, Presence};
 use crate::paths;
 use crate::pictures::{Bot, Source};
-use crate::store::{Actor, Event, LockOutcome, Pc, Store, StoreError};
+use crate::signing::{valid_change, Signature};
+use crate::store::{object, Actor, Event, LockOutcome, Pc, Store, StoreError};
 use crate::web::{self, SignIn};
 
 const MAX_BODY: usize = 32 * 1024;
@@ -248,17 +249,55 @@ struct Who {
     session: String,
 }
 
+/// What every action carries besides its content.
+#[derive(Deserialize)]
+struct Proof {
+    /// The piece of work it belongs to.
+    change: Option<String>,
+    /// Missing: from a client that doesn't sign yet.
+    signed: Option<Signature>,
+}
+
+impl Proof {
+    fn check(&self) -> Result<(), ApiError> {
+        match &self.change {
+            Some(id) if !valid_change(id) => Err(ApiError::bad("that isn't a change id")),
+            _ => Ok(()),
+        }
+    }
+
+    /// Checks access, then the signature over `asked`. Returns the short name of the key.
+    fn verify(
+        &self,
+        store: &Store,
+        project: i64,
+        pc: &Pc,
+        who: &Who,
+        mut asked: Value,
+    ) -> Result<Option<String>, ApiError> {
+        require_access(store, project, pc)?;
+        asked["agent"] = json!(who.agent);
+        asked["session"] = json!(who.session);
+        asked["change"] = json!(self.change);
+        store
+            .check_signature(project, pc.id, self.signed.as_ref(), object(asked), now())?
+            .map_err(|why| ApiError::new(StatusCode::FORBIDDEN, why))
+    }
+}
+
 impl Who {
     fn check(&self) -> Result<(), ApiError> {
         check_field("agent", &self.agent, MAX_NAME_CHARS)?;
         check_field("session", &self.session, MAX_NAME_CHARS)
     }
 
-    fn on<'a>(&'a self, pc: &'a Pc) -> Actor<'a> {
+    fn on<'a>(&'a self, pc: &'a Pc, proof: &'a Proof, signed: Option<&'a String>) -> Actor<'a> {
         Actor {
             pc,
             agent: &self.agent,
             session: &self.session,
+            change: proof.change.as_deref(),
+            signed: signed.map(String::as_str),
         }
     }
 }
@@ -463,6 +502,8 @@ async fn project_state(
 struct LockRequest {
     #[serde(flatten)]
     who: Who,
+    #[serde(flatten)]
+    proof: Proof,
     paths: Vec<String>,
     #[serde(default)]
     reason: String,
@@ -477,6 +518,7 @@ async fn lock(
 ) -> Result<Response, ApiError> {
     let Path(project) = project?;
     req.who.check()?;
+    req.proof.check()?;
     check_text(&req.reason)?;
     let paths = paths::clean(&req.paths).map_err(ApiError::bad)?;
     if paths.is_empty() {
@@ -490,8 +532,11 @@ async fn lock(
     }
     let outcome = state
         .db(move |s, lobbies| {
-            require_access(s, project, &pc)?;
-            let who = req.who.on(&pc);
+            let asked = json!({
+                "type": "lock", "text": req.reason, "ttl": req.ttl_minutes, "files": req.paths,
+            });
+            let key = req.proof.verify(s, project, &pc, &req.who, asked)?;
+            let who = req.who.on(&pc, &req.proof, key.as_ref());
             let outcome = s.lock(project, who, &paths, &req.reason, ttl, now())?;
             if let LockOutcome::Granted { event, .. } = &outcome {
                 publish(lobbies, project, event);
@@ -516,6 +561,8 @@ async fn lock(
 struct ReleaseRequest {
     #[serde(flatten)]
     who: Who,
+    #[serde(flatten)]
+    proof: Proof,
     #[serde(default)]
     paths: Vec<String>,
     /// Release everything this session holds; `paths` must be empty.
@@ -536,6 +583,7 @@ async fn release(
 ) -> ApiResult {
     let Path(project) = project?;
     req.who.check()?;
+    req.proof.check()?;
     check_text(&req.reason)?;
     if req.all != req.paths.is_empty() {
         return Err(ApiError::bad("give either paths or all, not both"));
@@ -543,9 +591,13 @@ async fn release(
     let paths = paths::clean(&req.paths).map_err(ApiError::bad)?;
     let released = state
         .db(move |s, lobbies| {
-            require_access(s, project, &pc)?;
+            let asked = json!({
+                "type": "release", "text": req.reason, "files": req.paths, "all": req.all,
+                "every": req.every_session,
+            });
+            let key = req.proof.verify(s, project, &pc, &req.who, asked)?;
             let wanted = (!req.all).then_some(paths.as_slice());
-            let who = req.who.on(&pc);
+            let who = req.who.on(&pc, &req.proof, key.as_ref());
             let (released, event) =
                 s.release(project, who, wanted, req.every_session, &req.reason, now())?;
             if let Some(event) = &event {
@@ -640,6 +692,8 @@ impl Details {
 struct EventRequest {
     #[serde(flatten)]
     who: Who,
+    #[serde(flatten)]
+    proof: Proof,
     #[serde(rename = "type")]
     kind: EventType,
     text: String,
@@ -659,8 +713,10 @@ async fn add_event(
 ) -> ApiResult {
     let Path(project) = project?;
     req.who.check()?;
+    req.proof.check()?;
     check_text(&req.text)?;
-    if req.text.trim().is_empty() {
+    // a git notice says it all with its action and branch
+    if req.text.trim().is_empty() && !matches!(req.kind, EventType::Git) {
         return Err(ApiError::bad("the message is empty"));
     }
     if let Some(id) = &req.client_id {
@@ -679,9 +735,15 @@ async fn add_event(
 
     let (event, new) = state
         .db(move |s, lobbies| {
-            require_access(s, project, &pc)?;
+            let d = &req.details;
+            let asked = json!({
+                "type": req.kind.name(), "text": req.text, "files": req.paths, "kind": d.kind,
+                "action": d.action, "branch": d.branch, "commit": d.commit, "to": d.to,
+                "ref": d.reply_to, "decision": d.decision,
+            });
+            let key = req.proof.verify(s, project, &pc, &req.who, asked)?;
             let client_id = req.client_id.as_deref();
-            let who = req.who.on(&pc);
+            let who = req.who.on(&pc, &req.proof, key.as_ref());
             let (event, new) =
                 s.add_event(project, who, req.kind.name(), body, client_id, now())?;
             if new {

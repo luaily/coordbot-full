@@ -793,6 +793,44 @@ async fn text_from_agents_stays_text() {
 }
 
 #[tokio::test]
+async fn activity_shows_the_change_and_who_signed() {
+    let w = world().await;
+    let (alice, _, id) = team(&w).await;
+    let change = "cb-7k2m9qx";
+    let lock = json!({"agent": "ally", "session": "main", "paths": ["roof.rs"], "change": change});
+    let url = format!("/v1/projects/{id}/locks");
+    assert_eq!(w.call(&url, &alice, lock).await.0, StatusCode::OK);
+    let body = json!({"agent": "ally", "session": "main", "type": "plan", "text": "unrelated"});
+    say(&w, &alice, id, body).await;
+    let bad = json!({"agent": "ally", "session": "main", "type": "plan", "text": "x",
+                     "change": "<b>"});
+    let events = format!("/v1/projects/{id}/events");
+    let (status, _) = w.call(&events, &alice, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let forged = json!({"agent": "ally", "session": "main", "type": "plan", "text": "x",
+        "signed": {"key": "ed25519:AAAA", "sig": "AAAA", "id": "1", "ts": 1}});
+    let (status, _) = w.call(&events, &alice, forged).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let page = format!("/projects/{id}");
+    let (_, _, now) = b.get(&page).await;
+    assert_eq!(
+        now.matches(change).count(),
+        4,
+        "link and text, for the lock and in the log"
+    );
+    assert!(now.contains("unrelated") && now.contains("Not signed"));
+    let key = b.key().await;
+    b.post(&format!("{page}/release"), &[("key", &key)]).await;
+    let (_, _, one) = b.get(&format!("{page}?change={change}")).await;
+    assert!(one.contains("released on the website") && one.contains("From the website"));
+    assert!(!one.contains("unrelated"));
+    let (_, _, none) = b.get(&format!("{page}?change=%3Cscript%3E")).await;
+    assert!(none.contains("Nothing has happened") && !none.contains("<script>"));
+}
+
+#[tokio::test]
 async fn only_authorized_pcs_send_a_lot() {
     let w = world().await;
     let (alice, _, id) = team(&w).await;

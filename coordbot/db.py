@@ -55,6 +55,8 @@ MIGRATIONS = [
     ("locks", "human", "TEXT"),
     ("events", "change", "TEXT"),
     ("locks", "change", "TEXT"),
+    ("events", "signed", "TEXT"),
+    ("locks", "signed", "TEXT"),
 ]
 
 
@@ -131,12 +133,29 @@ class Database:
         with self.conn:
             self.conn.execute(
                 "INSERT OR IGNORE INTO events (msg_id, author_id, agent, type, uid, files, text, ttl,"
-                " commit_sha, all_flag, ts, kind, action, branch, channel_id, change)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " commit_sha, all_flag, ts, kind, action, branch, channel_id, change, signed)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (msg_id, author_id, ev.agent, ev.type, ev.id, json.dumps(list(ev.files)), ev.text,
                  ev.ttl, ev.commit, int(ev.all), ts, getattr(ev, "kind", None),
                  getattr(ev, "action", None), getattr(ev, "branch", None), channel_id,
-                 ev.change))
+                 ev.change, ev.signed))
+
+    # messages whose signature didn't hold: kept only to tell the user
+    def note_rejected(self, msg_id: int, agent: str, type_: str, why: str, ts: float) -> None:
+        kept = [r for r in self.rejected() if r["msg_id"] != msg_id]
+        self.set_meta("rejected", json.dumps([*kept, {"msg_id": msg_id, "agent": agent, "type": type_, "why": why,
+                                                      "ts": ts}][-10:]))
+
+    def rejected(self, max_age_s: float = 86400) -> list[dict[str, Any]]:
+        return [r for r in json.loads(self.get_meta("rejected") or "[]") if r["ts"] > time.time() - max_age_s]
+
+    def uid_used(self, author_id: int, uid: str, msg_id: int) -> bool:
+        """Did an earlier message of this author already have this id?"""
+        return self.conn.execute("SELECT 1 FROM events WHERE author_id=? AND uid=? AND msg_id<>?",
+                                 (author_id, uid, msg_id)).fetchone() is not None
+
+    def has_event(self, msg_id: int) -> bool:
+        return self.conn.execute("SELECT 1 FROM events WHERE msg_id=?", (msg_id,)).fetchone() is not None
 
     def insert_commit(self, c: Any, ts: float, msg_id: int, raw: dict[str, Any]) -> None:
         with self.conn:
@@ -155,7 +174,7 @@ class Database:
         rows = self.conn.execute("SELECT * FROM events ORDER BY msg_id").fetchall()
         return [EventRow(r["msg_id"], r["author_id"], r["agent"], r["type"], r["uid"],
                          tuple(json.loads(r["files"])), r["text"] or "", r["ttl"],
-                         bool(r["all_flag"]), r["ts"], r["change"] or "") for r in rows]
+                         bool(r["all_flag"]), r["ts"], r["change"] or "", r["signed"] or "") for r in rows]
 
     def rebuild_locks(self, default_ttl: int = 120) -> None:
         self.replace_locks(derive_locks(self.event_rows(), default_ttl))
@@ -165,9 +184,9 @@ class Database:
             self.conn.execute("DELETE FROM locks")
             self.conn.executemany(
                 "INSERT INTO locks (msg_id, file, author_id, agent, uid, reason, ts, expires_ts, released_by,"
-                " human, change) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " human, change, signed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(l.msg_id, l.file, l.author_id, l.agent, l.uid, l.reason, l.ts, l.expires_ts,
-                  l.released_by, l.human, l.change) for l in locks])
+                  l.released_by, l.human, l.change, l.signed) for l in locks])
 
     def active_locks(self, now: float | None = None) -> list[Lock]:
         now = time.time() if now is None else now
@@ -176,7 +195,7 @@ class Database:
             (now,)).fetchall()
         return [Lock(r["msg_id"], r["file"], r["author_id"], r["agent"], r["uid"], r["reason"] or "",
                      r["ts"], r["expires_ts"], None, r["human"] or "",
-                     r["change"] or "") for r in rows]
+                     r["change"] or "", r["signed"] or "") for r in rows]
 
     # messages waiting to be sent to the server
     def outbox_add(self, kind: str, body: dict[str, Any]) -> int:

@@ -55,8 +55,15 @@ CREATE TABLE IF NOT EXISTS locks (
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   pc_id INTEGER NOT NULL REFERENCES pcs(id) ON DELETE CASCADE,
   session TEXT NOT NULL, agent TEXT NOT NULL, path TEXT NOT NULL, reason TEXT NOT NULL,
-  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, change TEXT,
   UNIQUE (project_id, path));
+CREATE TABLE IF NOT EXISTS signing_keys ( -- public halves only: see signing.rs
+  pc_id INTEGER NOT NULL REFERENCES pcs(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  key TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (pc_id, project_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS used_signatures (
+  hash BLOB PRIMARY KEY, used_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS used_signatures_by_time ON used_signatures (used_at);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -129,6 +136,9 @@ pub struct Actor<'a> {
     pub pc: &'a Pc,
     pub agent: &'a str,
     pub session: &'a str,
+    /// The piece of work this belongs to, and the short name of the key that signed it.
+    pub change: Option<&'a str>,
+    pub signed: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -143,6 +153,7 @@ pub struct Lock {
     pub session: String,
     pub created_at: i64,
     pub expires_at: i64,
+    pub change: Option<String>,
 }
 
 impl Lock {
@@ -185,6 +196,14 @@ impl Store {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
         )?;
         conn.execute_batch(SCHEMA)?;
+        let has_change: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('locks') WHERE name = 'change')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_change {
+            conn.execute_batch("ALTER TABLE locks ADD COLUMN change TEXT")?;
+        }
         Ok(Store { conn, limits })
     }
 
@@ -330,11 +349,14 @@ impl Store {
             // Only our own lock can already be on this exact path: anyone else's is a conflict above.
             tx.execute(
                 "INSERT INTO locks
-                   (project_id, pc_id, session, agent, path, reason, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                   (project_id, pc_id, session, agent, path, reason, created_at, expires_at, change)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT (project_id, path) DO UPDATE SET
-                   agent = excluded.agent, reason = excluded.reason, expires_at = excluded.expires_at",
-                params![project, who.pc.id, who.session, who.agent, path, reason, now, expires_at],
+                   agent = excluded.agent, reason = excluded.reason, expires_at = excluded.expires_at,
+                   change = excluded.change",
+                params![
+                    project, who.pc.id, who.session, who.agent, path, reason, now, expires_at, who.change
+                ],
             )?;
         }
         let locks = select_locks(&tx, project, now)?
@@ -463,7 +485,7 @@ pub(crate) fn event_row(r: &Row<'_>) -> rusqlite::Result<Event> {
 pub(crate) fn select_locks(conn: &Connection, project: i64, now: i64) -> Result<Vec<Lock>> {
     let mut st = conn.prepare_cached(
         "SELECT l.id, l.path, l.reason, u.login, p.name, p.id, l.agent, l.session,
-                l.created_at, l.expires_at
+                l.created_at, l.expires_at, l.change
          FROM locks l JOIN pcs p ON p.id = l.pc_id JOIN users u ON u.id = p.user_id
          WHERE l.project_id = ?1 AND l.expires_at > ?2 ORDER BY l.id",
     )?;
@@ -479,6 +501,7 @@ pub(crate) fn select_locks(conn: &Connection, project: i64, now: i64) -> Result<
             session: r.get(7)?,
             created_at: r.get(8)?,
             expires_at: r.get(9)?,
+            change: r.get(10)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -489,10 +512,15 @@ pub(crate) fn insert_event(
     project: i64,
     who: Actor<'_>,
     kind: &str,
-    body: Map<String, Value>,
+    mut body: Map<String, Value>,
     client_id: Option<&str>,
     now: i64,
 ) -> Result<Event> {
+    for (key, value) in [("change", who.change), ("signed", who.signed)] {
+        if let Some(value) = value {
+            body.insert(key.into(), json!(value));
+        }
+    }
     let text = Value::Object(body.clone()).to_string();
     let bytes = text.len() as i64 + ROW_OVERHEAD;
     tx.execute(
@@ -627,6 +655,8 @@ mod tests {
             pc,
             agent: "agent",
             session,
+            change: None,
+            signed: None,
         }
     }
 
@@ -769,6 +799,20 @@ mod tests {
             .lock(p, at(&alice, "s"), &strings(&["c"]), "", 60, NOW);
         assert!(matches!(out, Err(StoreError::TooManyLocks)));
         assert_eq!(active(&w, NOW), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_database_from_before_change_ids_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let open = || Store::open(&path, Limits::default()).unwrap();
+        open()
+            .conn
+            .execute_batch("ALTER TABLE locks DROP COLUMN change")
+            .unwrap();
+        for _ in 0..2 {
+            assert!(open().active_locks(1, NOW).unwrap().is_empty());
+        }
     }
 
     #[test]

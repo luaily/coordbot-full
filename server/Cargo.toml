@@ -8,6 +8,8 @@ repository = "https://github.com/luaily/coordbot-full"
 publish = false
 
 [dependencies]
+# already part of jsonwebtoken and rustls
+aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
 getrandom = "0.4"

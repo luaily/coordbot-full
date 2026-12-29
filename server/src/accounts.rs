@@ -516,6 +516,8 @@ mod tests {
             pc: &pc,
             agent: "a",
             session: "s",
+            change: None,
+            signed: None,
         };
         s.lock(p, who, &["src".into()], "", 60, NOW).unwrap();
         s.set_access(p, u, None).unwrap();

@@ -20,6 +20,7 @@ class EventRow:
     all: bool
     ts: float
     change: str = ""
+    signed: str = ""
 
 
 @dataclass
@@ -35,6 +36,7 @@ class Lock:
     released_by: int | None = None
     human: str = ""  # who runs the agent, when the server told us
     change: str = ""
+    signed: str = ""  # see signing.py
 
     def active(self, now: float) -> bool:
         return self.released_by is None and self.expires_ts > now
@@ -48,7 +50,7 @@ def derive_locks(events: list[EventRow], default_ttl: int = 120) -> list[Lock]:
             ttl = ev.ttl or default_ttl
             for f in ev.files:
                 locks.append(Lock(ev.msg_id, f, ev.author_id, ev.agent, ev.uid, ev.text,
-                                  ev.ts, ev.ts + ttl * 60, change=ev.change))
+                                  ev.ts, ev.ts + ttl * 60, change=ev.change, signed=ev.signed))
         elif ev.type in ("release", "done"):
             for lk in locks:
                 if lk.released_by is None and lk.author_id == ev.author_id and lk.msg_id < ev.msg_id:

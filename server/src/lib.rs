@@ -12,6 +12,7 @@ pub mod limit;
 pub mod lobby;
 pub mod paths;
 pub mod pictures;
+pub mod signing;
 pub mod store;
 pub mod views;
 pub mod web;

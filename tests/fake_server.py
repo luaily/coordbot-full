@@ -11,6 +11,7 @@ import time
 
 from aiohttp import web
 
+from coordbot import signing
 from coordbot.protocol import overlaps
 
 
@@ -23,6 +24,7 @@ class FakeServer:
         self.events, self.locks, self.sockets, self.online = [], [], [], []
         self.requests = []
         self.polls, self.approve = 0, True
+        self.keys = {}  # PC -> its signing key
         self.bots = {}  # (user, agent) -> what the PC said about its bot
         # Discord: the bot's token, what it wrote, and the answer to its next posts
         self.bot_token, self.posts, self.post_status = "bot." + "t" * 60, [], 200
@@ -94,9 +96,21 @@ class FakeServer:
             req.transport.close()
         return res
 
+    def _check(self, pc, b, type_):
+        """The signature, like server/src/signing.rs: its message is built from the request alone."""
+        s, d = b["signed"], b.get("details", {})
+        fields = {**{k: b.get(k) for k in ("agent", "session", "change", "all")}, **d, "type": type_, "id": s["id"],
+                  "ts": s["ts"], "text": b.get("text", b.get("reason")), "ttl": b.get("ttl_minutes"),
+                  "files": b["paths"], "every": b.get("every_session"), "ref": d.get("reply_to")}
+        assert signing.verify(s["key"], s["sig"], signing.message("project:1", fields))
+        if self.keys.setdefault(pc[0], s["key"]) != s["key"]:
+            raise web.HTTPForbidden(text='{"ok": false, "error": "another key"}', content_type="application/json")
+        b["signed"] = signing.fingerprint(s["key"])
+
     async def _event(self, pc, body, type_, **data):
         ev = {"id": len(self.events) + 1, "type": type_, "user": pc[1], "pc": "laptop", "pc_id": pc[0],
-              "agent": body["agent"], "session": body["session"], "ts": int(time.time()), **data}
+              "agent": body["agent"], "session": body["session"], "ts": int(time.time()),
+              "signed": body["signed"], **data}
         self.events.append(ev)
         for ws in list(self.sockets):
             await ws.send_json({"kind": "event", "event": ev})
@@ -150,6 +164,7 @@ class FakeServer:
 
     async def lock(self, req):
         b, pc = await req.json(), req[PC]
+        self._check(pc, b, "lock")
         me = (pc[0], b["session"])
         found = [lk for lk in self.locks if (lk["pc_id"], lk["session"]) != me
                  and any(overlaps(lk["path"], p) for p in b["paths"])]
@@ -166,6 +181,7 @@ class FakeServer:
 
     async def release(self, req):
         b, pc = await req.json(), req[PC]
+        self._check(pc, b, "release")
         gone = [lk for lk in self.locks if lk["pc_id"] == pc[0] and lk["session"] == b["session"]
                 and (b["all"] or any(overlaps(lk["path"], p) and lk["path"].startswith(p) for p in b["paths"]))]
         self.locks = [lk for lk in self.locks if lk not in gone]
@@ -176,8 +192,11 @@ class FakeServer:
 
     async def add(self, req):
         b, pc = await req.json(), req[PC]
+        if not b["text"].strip() and b["type"] != "git":
+            return web.json_response({"ok": False, "error": "the message is empty"}, status=400)
         if any(p.startswith("/") for p in b["paths"]):
             return web.json_response({"ok": False, "error": "paths must be inside the project"}, status=400)
+        self._check(pc, b, b["type"])
         old = next((e for e in self.events if e.get("client_id") == b["client_id"]), None)
         ev = old or await self._event(pc, b, b["type"], text=b["text"], paths=b["paths"],
                                       client_id=b["client_id"], change=b.get("change"), **b["details"])

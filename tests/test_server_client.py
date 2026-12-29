@@ -61,10 +61,16 @@ def pcs(tmp_path, server):
 
 
 @pytest.fixture(params=["fake", pytest.param("real", marks=pytest.mark.skipif(not REAL, reason="no real server"))])
-def pair(request, tmp_path):
+def pair(request, tmp_path, tmp_path_factory):
     """Two PCs on the stand-in, and on the real server when there is one."""
     if request.param == "real":
-        yield tuple(PC(tmp_path, REAL["url"], REAL["project"], n, *REAL[n]) for n in ("alice", "bob"))
+        both = tuple(PC(tmp_path, REAL["url"], REAL["project"], n, *REAL[n]) for n in ("alice", "bob"))
+        for pc in both:  # the real server remembers each PC's key from the test before
+            keys = tmp_path_factory.getbasetemp() / f"keys-{pc.cfg.agent_name}"
+            keys.mkdir(exist_ok=True)
+            (pc.home / "keys").symlink_to(keys)
+        time.sleep(2)  # its rate limit would queue the messages of tests in quick succession
+        yield both
         return
     s = FakeServer()
     yield tuple(PC(tmp_path, s.url, 1, n, i, f"cbpc_{n[0] * 64}") for i, n in enumerate(("alice", "bob"), 1))
@@ -132,6 +138,26 @@ def test_one_change_id_from_plan_to_done(pair):
     got = bob.run("log", "--change", change)["actions"]
     assert [e["type"] for e in got] == ["plan", "lock", "done", "release", "git", "release"]
     assert alice.run("lock", f"{d}/c", "--reason", "door")["change"] != change
+    alice.run("release", "--all")
+
+
+def test_actions_are_signed_and_another_key_is_refused(pair):
+    alice, bob = pair
+    d = uuid.uuid4().hex[:8]
+    alice.run("plan", f"roof {d}")
+    [mine] = [e for e in bob.run("status")["recent"] if e["text"] == f"roof {d}"]
+    assert mine["signed"] == "verified"
+    [key] = (alice.home / "keys").iterdir()
+    assert alice.run("key")["fingerprint"] and stat.S_IMODE(key.stat().st_mode) == 0o600
+    kept = key.read_text()
+    key.unlink()  # the same token with another key, as if it was copied to another computer
+    with pytest.raises(ServerProblem):
+        alice.run("lock", f"{d}/a", "--reason", "x")
+    with pytest.raises(ServerProblem):
+        alice.run("plan", f"wall {d}")
+    assert alice.db.outbox_count() == 0
+    key.write_text(kept)
+    alice.run("lock", f"{d}/a", "--reason", "x")
     alice.run("release", "--all")
 
 

@@ -24,6 +24,7 @@ use crate::web::{
 };
 
 const EVENTS_SHOWN: i64 = 40;
+const CHANGE_EVENTS_SHOWN: i64 = 200;
 const LOCKS_SHOWN: usize = 200;
 const PATHS_SHOWN: usize = 6;
 
@@ -221,6 +222,8 @@ async fn stamp(
 #[derive(Deserialize)]
 struct Before {
     before: Option<i64>,
+    /// Only what belongs to this piece of work.
+    change: Option<String>,
 }
 
 async fn project(
@@ -229,6 +232,7 @@ async fn project(
     Path(project): Path<i64>,
     Query(q): Query<Before>,
 ) -> Page {
+    let one_change = q.change.is_some();
     let user = me.user.clone();
     let found = state
         .db(move |s, lobbies| {
@@ -239,7 +243,10 @@ async fn project(
                 s.project_name(project)?,
                 s.active_locks(project, now())?,
                 s.messages_to(project, &user, &own, now())?,
-                s.events_before(project, q.before, EVENTS_SHOWN + 1)?,
+                match &q.change {
+                    Some(change) => s.events_of_change(project, change, CHANGE_EVENTS_SHOWN)?,
+                    None => s.events_before(project, q.before, EVENTS_SHOWN + 1)?,
+                },
                 stamp_of(s, project, &online)?,
                 online,
             ))
@@ -253,11 +260,16 @@ async fn project(
         }
         Err(e) => return Err(e.into()),
     };
-    let log = log_part(project, &events);
-    if q.before.is_some() {
+    let log = log_part(project, &events, one_change);
+    if one_change || q.before.is_some() {
+        let title = match events.first().map(|e| field(e, "change")) {
+            Some(id) if one_change => format!("Change <code>{}</code>", esc(id)),
+            _ if one_change => "Change".into(),
+            _ => "Earlier activity".into(),
+        };
         let body = format!(
             r#"<div class="title"><h1>{}</h1><a class="button dark" href="/projects/{project}">Back to now</a></div>
-<section class="panel"><h2>Earlier activity</h2>{log}</section>"#,
+<section class="panel"><h2>{title}</h2>{log}</section>"#,
             esc(&name)
         );
         return Ok(show(&me, Tab::Projects, &name, &body));
@@ -309,11 +321,15 @@ fn locks_part(me: &Signed, project: i64, locks: &[Lock]) -> String {
         };
         let _ = write!(
             out,
-            r#"<li><div><code class="held">{}</code>{reason}<p class="small dim">{}{}, {} left</p></div>{release}</li>"#,
+            r#"<li><div><code class="held">{}</code>{reason}<p class="small dim">{}{}, {} left{}</p></div>{release}</li>"#,
             esc(&l.path),
             agent_face(&l.agent, &l.user),
             holder(&l.agent, &l.user),
             left(l.expires_at - now()),
+            l.change.as_deref().map_or(String::new(), |id| format!(
+                ", {}",
+                change_link(project, id)
+            )),
         );
     }
     out.push_str("</ul>");
@@ -451,11 +467,43 @@ fn mail_part(me: &Signed, project: i64, messages: &[Message]) -> String {
 }
 
 /// `events` holds one more than is shown when there are older ones.
-fn log_part(project: i64, events: &[Event]) -> String {
+fn change_link(project: i64, id: &str) -> String {
+    format!(
+        r#"<a href="/projects/{project}?change={}" title="Everything done for this change"><code>{}</code></a>"#,
+        in_url(id),
+        esc(id)
+    )
+}
+
+/// Which change an event belongs to, and whether the PC signed it.
+fn proof(project: i64, e: &Event) -> String {
+    let change = match field(e, "change") {
+        "" => String::new(),
+        id => change_link(project, id),
+    };
+    let signed = match (field(e, "signed"), field(e, "via")) {
+        ("", "website") => "<span>From the website</span>".into(),
+        ("", _) => "<span>Not signed</span>".into(),
+        (key, _) => format!(
+            r#"<span class="signed" title="Checked by the server with the key of {}">Signed, key {}</span>"#,
+            esc(&e.pc),
+            esc(key)
+        ),
+    };
+    format!(r#"<p class="proof">{change}{signed}</p>"#)
+}
+
+/// `whole`: these are all there are to show, so there is no button for earlier ones.
+fn log_part(project: i64, events: &[Event], whole: bool) -> String {
     if events.is_empty() {
         return "<p>Nothing has happened here yet.</p>".into();
     }
-    let shown = &events[..events.len().min(EVENTS_SHOWN as usize)];
+    let most = if whole {
+        events.len()
+    } else {
+        EVENTS_SHOWN as usize
+    };
+    let shown = &events[..events.len().min(most)];
     let mut out = String::from(r#"<ul class="log">"#);
     for e in shown {
         let files = paths(e);
@@ -478,7 +526,7 @@ fn log_part(project: i64, events: &[Event]) -> String {
         let text = esc(field(e, "text"));
         let _ = write!(
             out,
-            r#"<li><time>{}</time><p>{}{} {did} {files}{}{text}</p></li>"#,
+            r#"<li><time>{}</time><p>{}{} {did} {files}{}{text}</p>{}</li>"#,
             ago(e.ts),
             agent_face(&e.agent, &e.user),
             // with the account's name: anybody can call their agent anything
@@ -488,6 +536,7 @@ fn log_part(project: i64, events: &[Event]) -> String {
                 holder(&e.agent, &e.user) + ","
             },
             if text.is_empty() { "" } else { "\n" },
+            proof(project, e),
         );
     }
     out.push_str("</ul>");
@@ -576,6 +625,7 @@ async fn answer(
             };
             let mut body = json!({
                 "kind": "answer", "to": asked.event.agent, "reply_to": f.to, "text": text, "paths": [],
+                "via": "website",
             });
             if let Some(decision) = f.decision {
                 body["decision"] = json!(decision);
@@ -585,6 +635,8 @@ async fn answer(
                 pc: &pc,
                 agent: &user.login,
                 session: "website",
+                change: asked.event.body.get("change").and_then(Value::as_str),
+                signed: None,
             };
             let (event, _) = s.add_event(project, who, "contact", object(body), None, now())?;
             publish(lobbies, project, &event);

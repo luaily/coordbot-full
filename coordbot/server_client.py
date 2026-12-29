@@ -16,7 +16,7 @@ from typing import Any
 
 import aiohttp
 
-from . import ui
+from . import signing, ui
 from .config import Config
 from .db import Database
 from .discord_notes import DiscordNotes, bot_key
@@ -186,7 +186,8 @@ class ServerSession:
                         None, _clean(e.get("commit"), 100) or None, False, ts, one_of("kind", kinds),
                         one_of("action", GIT_ACTIONS), _clean(e.get("branch"), MAX_BRANCH) or None,
                         _clean(e.get("to"), MAX_NAME) or None, None, one_of("decision", DECISIONS),
-                        valid_change_id(e.get("change")))
+                        valid_change_id(e.get("change")),
+                        signed=signing.VERIFIED if e.get("signed") else "")
         self.db.insert_event(id_, author, ev, ts)
         if author == self.own_id:
             self.db.insert_own_action(id_, type_, ev.text, list(files), ev.commit, ts)
@@ -197,12 +198,20 @@ class ServerSession:
                                "ts": ts})
         return True
 
+    def _signed(self, type_: str, body: dict[str, Any]) -> dict[str, Any]:
+        """Signed when it is sent, not when it is queued: the server refuses old signatures."""
+        try:
+            return signing.signed_body(self.cfg, type_, body)
+        except signing.KeyProblem as exc:
+            raise ServerProblem(str(exc)) from None
+
     # ----- locks -----
     async def lock(self, files: list[str], reason: str, ttl: int, change: str | None = None) -> list[Lock]:
         """Take all of `files`, or none: returns the locks in the way (empty = granted)."""
         await self.flush()  # a release waiting in the queue must not undo this lock later
-        status, data = await self.api.call("POST", f"{self.base}/locks", {
-            **self.who, "paths": files, "reason": _clean(reason, MAX_TEXT), "ttl_minutes": ttl, "change": change})
+        body = self._signed("lock", {**self.who, "paths": files, "reason": _clean(reason, MAX_TEXT),
+                                     "ttl_minutes": ttl, "change": change})
+        status, data = await self.api.call("POST", f"{self.base}/locks", body)
         if status == 409:
             return [self._lock(lk) for lk in data["conflicts"]]
         self.notes.add("lock", reason, files, change=change)
@@ -280,7 +289,8 @@ class ServerSession:
         if kind == "event" and age > LATE_AFTER_S:
             body = {**body, "text": f"(sent late, written {int(age // 60)} min earlier) {body['text']}"}
         try:
-            _, data = await self.api.call("POST", self.base + ("/events" if kind == "event" else "/locks/release"), body)
+            _, data = await self.api.call("POST", self.base + ("/events" if kind == "event" else "/locks/release"),
+                                          self._signed(body.get("type", kind), body))
             if age <= LATE_AFTER_S and kind == "release":
                 self.notes.add("release", body["reason"], data.get("released", []), change=body.get("change"))
             elif age <= LATE_AFTER_S and data.get("new", True):

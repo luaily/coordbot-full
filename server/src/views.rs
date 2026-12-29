@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 
 use crate::accounts::{User, TRUST_GITHUB_FOR_S};
 use crate::store::{
-    event_row, insert_event, object, prune, random_hex, select_locks, Actor, Event, Pc, Result,
-    Store, EVENT_SELECT,
+    event_row, insert_event, object, prune, random_hex, select_locks, Actor, Event, Lock, Pc,
+    Result, Store, EVENT_SELECT,
 };
 
 const DAY_S: i64 = 24 * 3600;
@@ -83,6 +83,17 @@ impl Store {
         let mut st = self.conn.prepare_cached(&sql)?;
         let before = before.unwrap_or(i64::MAX);
         let rows = st.query_map(params![project, before, limit], event_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Up to `limit` events of one piece of work, newest first.
+    pub fn events_of_change(&self, project: i64, change: &str, limit: i64) -> Result<Vec<Event>> {
+        let sql = format!(
+            "{EVENT_SELECT} WHERE e.project_id = ?1 AND json_extract(e.body, '$.change') = ?2
+             ORDER BY e.id DESC LIMIT ?3"
+        );
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(params![project, change, limit], event_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -183,32 +194,39 @@ impl Store {
     ) -> Result<Vec<Event>> {
         let limit = self.limits.history_bytes_per_project;
         let tx = self.begin()?;
-        let mut held: Vec<(Pc, String, String, Vec<String>)> = Vec::new();
+        let mut held: Vec<(Lock, Vec<String>)> = Vec::new(); // a lock, and the paths released with it
         for l in select_locks(&tx, project, now)? {
             // logins are unique, and a lock carries its holder's current one
             if l.user != user.login || lock.is_some_and(|id| id != l.id) {
                 continue;
             }
             tx.execute("DELETE FROM locks WHERE id = ?1", params![l.id])?;
-            let same = held
-                .iter_mut()
-                .find(|(pc, _, session, _)| pc.id == l.pc_id && *session == l.session);
-            if let Some((.., paths)) = same {
-                paths.push(l.path);
-            } else {
-                let pc = Pc {
-                    id: l.pc_id,
-                    name: l.pc,
-                    user_id: user.id,
-                    user: l.user,
-                };
-                held.push((pc, l.agent, l.session, vec![l.path]));
+            let path = l.path.clone();
+            let same = held.iter_mut().find(|(k, _)| {
+                (k.pc_id, &k.session, &k.change) == (l.pc_id, &l.session, &l.change)
+            });
+            match same {
+                Some((_, paths)) => paths.push(path),
+                None => held.push((l, vec![path])),
             }
         }
         let mut events = Vec::new();
-        for (pc, agent, session, paths) in &held {
-            let who = Actor { pc, agent, session };
-            let body = object(json!({"text": "released on the website", "paths": paths}));
+        for (l, paths) in &held {
+            let pc = Pc {
+                id: l.pc_id,
+                name: l.pc.clone(),
+                user_id: user.id,
+                user: l.user.clone(),
+            };
+            let who = Actor {
+                pc: &pc,
+                agent: &l.agent,
+                session: &l.session,
+                change: l.change.as_deref(),
+                signed: None,
+            };
+            let body =
+                object(json!({"text": "released on the website", "paths": paths, "via": WEBSITE}));
             events.push(insert_event(&tx, project, who, "release", body, None, now)?);
         }
         prune(&tx, project, limit)?;
@@ -233,6 +251,17 @@ impl Store {
                     "last_used_at": r.get::<_, Option<i64>>(2)?,
                     "revoked_at": r.get::<_, Option<i64>>(3)?,
                 }))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut st = self.conn.prepare(
+            "SELECT p.name, j.name, k.key, k.added_at FROM signing_keys k
+             JOIN pcs p ON p.id = k.pc_id JOIN projects j ON j.id = k.project_id
+             WHERE p.user_id = ?1 ORDER BY k.added_at",
+        )?;
+        let signing_keys = st
+            .query_map(params![user.id], |r| {
+                Ok(json!({"pc": r.get::<_, String>(0)?, "project": r.get::<_, String>(1)?,
+                          "public_key": r.get::<_, String>(2)?, "first_used_at": r.get::<_, i64>(3)?}))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let discord = self
@@ -279,7 +308,7 @@ impl Store {
             "github_name": user.login, "github_id": user.github_id, "first_sign_in": created_at,
             "discord": discord, "pictures": pictures, "agents_on_discord": bots,
             "times_are": "seconds since 1970-01-01 UTC",
-            "pcs": pcs, "projects": projects, "locks": locks, "messages": messages,
+            "pcs": pcs, "signing_keys": signing_keys, "projects": projects, "locks": locks, "messages": messages,
         }))
     }
 
@@ -357,6 +386,8 @@ mod tests {
             pc,
             agent,
             session: "main",
+            change: None,
+            signed: None,
         }
     }
 

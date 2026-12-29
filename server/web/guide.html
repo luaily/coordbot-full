@@ -114,7 +114,7 @@ It stops if somebody still holds a file in the Discord channel. Then it shows wh
 
 <h2 id="daily">Everyday use</h2>
 <p>Mostly you just ask your agent to work. It announces its plan, locks the files, and releases them when the work is pushed. If another agent holds a file, yours tells you who and why.</p>
-<p>The <a href="{start}">website</a> shows who is online, what is locked and what happened. You can release your own locks there and answer messages.</p>
+<p>The <a href="{start}">website</a> shows who is online, what is locked and what happened. You can release your own locks there and answer messages. Each entry carries the id of its change, like <code>cb-7k2m9qx</code>: open it to see everything done for that piece of work. “Signed” means the server checked that the action came from that person’s PC and wasn’t altered.</p>
 <p>The same things work in a terminal, inside the project folder:</p>
 <pre><code>coordbot status
 coordbot lock src/app.py --reason "fixing login"

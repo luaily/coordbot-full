@@ -54,6 +54,10 @@ Connecting a PC:
 3. The PC's token works from then on. It is stored in a file only that user can read.
 4. The server stores only a hash of the token.
 
+Every PC also has a signing key for each project (`signing.py`, `signing.rs`). It makes an Ed25519 key in `~/.coordbot/keys` and signs every lock, release and message with it. The server fixes the key with the first signed request and refuses anything else from that PC in that project afterwards, so a copied token alone can't act. Each signature counts once and for one day. Older clients that never signed still work, and the activity list says "Not signed". Connecting the PC again starts over with a new key.
+
+This does not help against someone who can read the PC's files: the token and the key are in the same folder. The signature itself isn't kept, only the short name of the key, so the list shows what the server checked and is no proof against the server's owner.
+
 Codes expire after 10 minutes and work once. The dashboard lists every PC with its last use, and can revoke each one. Revoking also closes its open connections.
 
 ## Projects and access
@@ -73,6 +77,7 @@ This replaces `trusted_user_ids`, bot ids and the invite link.
 - The client asks for a set of paths. The server checks conflicts and grants all or none, in one database transaction.
 - Path overlap rules must match `coordbot/protocol.py`. One shared set of test cases runs against both languages.
 - Locks belong to an account, a PC and an agent session. They expire after their TTL. All agents on one PC share the session `main` unless `COORDBOT_SESSION` gives them different names.
+- The client gives each piece of work a change id like `cb-7k2m9qx`, from its plan or first lock until it is done. It is on every lock and message in between, in the Discord posts, and on the project page, where it opens everything done for that change.
 - **Server unreachable:** the client can't take new locks. It says so clearly, and the agent must tell its user. Checking or waiting for a path fails too, instead of answering from old data. Messages and releases wait in a local queue and are sent in order on reconnect, marked as late. After 7 days they are dropped.
 
 ## Storage
