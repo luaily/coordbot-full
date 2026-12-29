@@ -516,3 +516,15 @@ def test_connect_with_a_token(server, folder, tmp_path, capsys):
 def test_github_repo(folder, url, repo):
     subprocess.run(["git", "remote", "set-url", "origin", url], cwd=folder, check=True)
     assert connect.github_repo(folder) == repo
+
+
+@pytest.mark.parametrize("url, host, repo", [
+    ("git@github-work:team/app.git", "github.com", "team/app"),
+    ("ssh://git@github-work/team/app.git", "ssh.github.com", "team/app"),
+    ("git@github-work:team/app.git", "gitlab.com", None),
+    ("git@github.com:team/app.git", "elsewhere.example", "team/app"),
+])
+def test_github_repo_behind_an_ssh_alias(folder, monkeypatch, url, host, repo):
+    subprocess.run(["git", "remote", "set-url", "origin", url], cwd=folder, check=True)
+    monkeypatch.setattr(connect, "_ssh_host", lambda alias: host)
+    assert connect.github_repo(folder) == repo

@@ -13,6 +13,7 @@ import hashlib
 import platform
 import re
 import secrets
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -28,6 +29,8 @@ from .server_client import ServerApi, ServerProblem, _clean
 _TOKEN_RE = re.compile(r"^cbpc_[0-9a-f]{64}$")
 _GITHUB_RE = re.compile(r"^(?:https://(?:[^@/]+@)?github\.com/|(?:ssh://)?git@github\.com[:/])"
                         r"([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+# git@some-alias:owner/name, where ~/.ssh/config says what the alias stands for
+_ALIAS_RE = re.compile(r"^(?:ssh://)?git@([A-Za-z0-9][A-Za-z0-9_.-]*)[:/](.+)$")
 INSTALL = "https://github.com/luaily/coordbot-full"
 POLL_S = 2.0
 
@@ -36,10 +39,24 @@ class Stop(Exception):
     """Ends the command with a message for the user."""
 
 
+def _ssh_host(alias: str) -> str:
+    """The host an SSH alias stands for, as ssh itself reads the settings. It doesn't connect."""
+    try:
+        p = subprocess.run(["ssh", "-G", alias], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return alias
+    found = re.search(r"(?m)^hostname (\S+)$", p.stdout)
+    return found[1].lower() if found else alias
+
+
 def github_repo(folder: Path) -> str | None:
     """owner/name of the folder's `origin`, if that is on GitHub."""
     code, out = run_git(["remote", "get-url", "origin"], folder)
-    m = _GITHUB_RE.match(out.strip()) if code == 0 else None
+    url = out.strip() if code == 0 else ""
+    alias = _ALIAS_RE.match(url)
+    if alias and _ssh_host(alias[1]) in ("github.com", "ssh.github.com"):
+        url = f"git@github.com:{alias[2]}"
+    m = _GITHUB_RE.match(url)
     return m.group(1) if m else None
 
 
