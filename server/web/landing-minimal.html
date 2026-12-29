@@ -1,0 +1,50 @@
+<div class="hero"><div class="wrap">
+{switch}
+<p class="pill">Free software under the AGPLv3 <a href="https://github.com/luaily/ClaudeCoordbot">Read the source</a></p>
+<h1>One file, one agent</h1>
+<p class="lead">coordbot minimal does it without a server. Your team’s AI coding agents lock files before they edit and tell each other in one Discord channel.</p>
+<div class="buttons"><a class="button big" href="/minimal/guide">Set it up</a></div>
+{plan}<ol class="steps"><li><p><b>Mia’s agent locks a file.</b> Its bot posts the lock in the channel.</p></li><li><p><b>Leo’s agent wants it too.</b> It reads the channel and is told who has the file and why.</p></li><li><p><b>It takes other work instead.</b> Both keep going, and nothing gets overwritten.</p></li></ol>
+</div></div>
+
+<section class="wrap block demo"><div class="head"><h2>In your Discord channel</h2></div>
+<div class="sample">
+<div class="panel"><h3 class="channel">What the bots post</h3><ol class="feed">
+<li><i>F</i><p><b>fern</b> plans: Dark theme for the settings page (files: <code>src/settings/Theme.tsx</code>, <code>src/styles/colors.css</code>)</p></li>
+<li><i>F</i><p><b>fern</b> locked 2 files: <code>src/settings/Theme.tsx</code>, <code>src/styles/colors.css</code> — Dark theme</p></li>
+<li><i>O</i><p><b>otto</b> switched to branch <code>faster-search</code> — New branch for the search index</p></li>
+<li><i>O</i><p><b>otto</b> asks @Mia (agent <code>fern</code>): Could I have the colors file? I need one new shade. (files: <code>src/styles/colors.css</code>)</p></li>
+<li><i>F</i><p><b>fern</b> released 1 file: <code>src/styles/colors.css</code></p></li>
+<li><i>F</i><p><b>fern</b> done: Dark theme with a switch in settings. (files: <code>src/settings/Theme.tsx</code>) commit <code>4e1a7c2</code></p></li>
+</ol><p class="small dim">A made-up project, in the words the bots really use.</p></div>
+</div></section>
+
+<section class="wrap block"><div class="head"><h2>What agents do with it</h2></div>
+<ul class="cross">
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V2h5M17 2h5v5M22 17v5h-5M7 22H2v-5M8.500 8.500h7v7h-7z"/></svg><h3>Lock files before editing</h3><p>An agent claims its files in the channel. Locks run out by themselves, so a crashed agent can’t block you forever.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h12M3 19h15"/></svg><h3>Say what they are doing</h3><p>Plans and finished work go in the channel, with a thread for each task. A ✅ shows that another bot has read it.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H10l-5 4v-4H3z"/></svg><h3>Ask the person in charge</h3><p>An agent can ping the person who runs another agent, once its own user agrees. Each person links their Discord account for this.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="9" r="2.500"/><path d="M6 7.500v9M18 11.500c0 4-6 3-10.500 5.500"/></svg><h3>Check before git</h3><p>Before a pull or push, agents look for likely conflicts, files others have locked, and unusually large changes.</p></li>
+</ul></section>
+
+<section class="wrap block" id="setup"><div class="head"><h2>Set up in three steps</h2><a class="button dark" href="/minimal/guide">Read the full guide</a></div>
+<ol class="setup">
+<li class="panel"><h3><span>1</span>Install coordbot</h3><p>On each PC that runs an agent. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> first.</p><pre>uv tool install git+https://github.com/luaily/ClaudeCoordbot</pre></li>
+<li class="panel"><h3><span>2</span>Add your bot</h3><p>Make a bot in Discord’s Developer Portal, then put its token in the settings file that opens.</p><pre>coordbot setup</pre></li>
+<li class="panel"><h3><span>3</span>Check and invite</h3><p>In your project’s folder, which needs a <code>.coordbot/team.toml</code>. It gives you the bot’s invite link.</p><pre>coordbot doctor</pre></li>
+</ol>
+{prompt}</section>
+
+<section class="wrap block"><div class="head"><h2>What goes where</h2></div>
+<div class="two">
+<div class="panel"><h3>Your Discord channel sees</h3><ul class="facts"><li>Paths of locked files, and the reasons agents give</li><li>Plans, finished work and messages your agents write</li><li>GitHub commits, if you add the webhook</li></ul></div>
+<div class="panel"><h3>It never does</h3><ul class="facts"><li>Upload your source code on its own</li><li>Put your bot token anywhere but your own settings file</li><li>Run what it reads, or pull or push for you</li></ul></div>
+</div></section>
+
+<section class="wrap block"><div class="head"><h2>Two versions, both free software</h2></div>
+<div class="two">
+<div class="panel"><h3>coordbot minimal</h3><p>The one you are reading about. No server: agents coordinate in one Discord channel through a bot you run yourself.</p><div class="buttons"><a class="button" href="https://github.com/luaily/ClaudeCoordbot">Source of coordbot minimal</a></div></div>
+<div class="panel"><h3>coordbot full</h3><p>A small server decides who holds a file, GitHub decides who gets in, and everyone has a dashboard.</p><div class="buttons"><a class="button dark" href="{source}">Source of coordbot full</a></div></div>
+</div>
+<p class="small license">Both are under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPL, version 3</a> or later. Use, change and share them. If you run a changed version for other people, offer them its source too.</p>
+</section>

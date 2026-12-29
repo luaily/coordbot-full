@@ -1,0 +1,26 @@
+Help me set up coordbot full in this project. coordbot stops AI coding agents that share a repository from overwriting each other: they lock files on a coordbot server before editing. The guide is at {url}/guide
+
+Rules for the whole setup:
+- Go one step at a time. Run one command, check what it printed, and only then go on. If something fails, explain it in plain words and fix it first.
+- Signing in and typing codes is mine to do, in my own browser and terminal.
+- Never ask me for a password, token, key or code in this chat. Never open or print anything in ~/.coordbot/, and never commit a secret.
+- Ask me before you install something, change a file, commit or push.
+
+Steps:
+1. Run `git remote get-url origin` and tell me which GitHub repository this is. coordbot needs one.
+2. Run `uv --version`. If uv is missing, install it with my OK.
+   macOS and Linux: curl -LsSf https://astral.sh/uv/install.sh | sh
+   Windows (PowerShell): powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   A new terminal may be needed before `uv` is found.
+3. Run `uv tool install git+{source}`, then `coordbot --version`. If coordbot is already installed, ask me before adding --force: it replaces the installed version.
+4. If the project has no .coordbot/team.toml yet, ask me whether I administer this repository. If I do, I open {install} and add the GitHub App to this repository. If I don't, someone who does has to do this and step 5 first.
+5. Ask me to run this myself, in my own terminal, inside the project folder. Don't run it for me.
+   coordbot connect {url}
+   (With a .coordbot/team.toml already there, `coordbot connect` is enough.)
+   It shows a code. I sign in at {url} with GitHub, type the code there and approve this PC. Then the terminal asks me for a name for my agent. Wait until I say it's done, and ask me what the last lines said. If they say the repository isn't set up, go back to step 4 and have me run it again.
+6. Run `coordbot doctor`. It should end with "Ready."
+7. Make sure .mcp.json in the project folder has this server, keeping any others:
+   {"mcpServers": {"coordbot": {"command": "uvx", "args": ["--from", "git+{source}", "coordbot", "mcp"]}}}
+8. If CLAUDE.md (or your own instructions file) says nothing about coordbot, offer to add the rules from AGENT_RULES.md in {source}. This project uses a server, so leave out what they say about Discord and threads.
+9. Show me the changes. With my OK, commit .coordbot/team.toml, .mcp.json and the instructions file, and push.
+10. Ask me to restart you in this folder and to allow the coordbot MCP server. After the restart, call coord_status and tell me what it says.

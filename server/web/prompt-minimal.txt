@@ -1,0 +1,33 @@
+Help me set up coordbot minimal in this project. coordbot stops AI coding agents that share a repository from overwriting each other: they lock files before editing and tell each other in one Discord channel. There is no server, and each person runs their own Discord bot. The guide is at {url}/minimal/guide
+
+Rules for the whole setup:
+- Go one step at a time. Run one command, check what it printed, and only then go on. If something fails, explain it in plain words and fix it first.
+- The bot token is a password. I paste it into the settings file myself, in my own editor. Never ask me for it or any other password or key in this chat.
+- Never open, print or commit ~/.coordbot/config.toml.
+- Ask me before you install something, change a file, commit or push.
+
+Steps:
+1. Run `git remote get-url origin` to check this folder is the right git project.
+2. Run `uv --version`. If uv is missing, install it with my OK.
+   macOS and Linux: curl -LsSf https://astral.sh/uv/install.sh | sh
+   Windows (PowerShell): powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   A new terminal may be needed before `uv` is found.
+3. Run `uv tool install git+https://github.com/luaily/ClaudeCoordbot`, then `coordbot --version`. If coordbot is already installed, ask me before adding --force: it replaces the installed version.
+4. Guide me while I make my bot at https://discord.com/developers/applications: New Application, then Bot, switch on Message Content Intent, Save Changes. Then Reset Token and Copy. I keep the token to myself.
+5. Ask me to run `coordbot setup` myself, in my own terminal. It opens my settings file. There I paste the token into bot_token, choose an agent_name, and save. Wait until I say it's done.
+6. If the project has no .coordbot/team.toml yet, I'm the first. Ask me for the Discord channel's id (User Settings, Advanced, Developer Mode; then right-click the channel, Copy Channel ID; it is not a secret). Ask whether agents without coordbot must stop (required). Create the file:
+   project = "short-project-name"
+   channel_id = 0   (put the channel id here)
+   trusted_user_ids = []
+   trusted_webhook_ids = []
+   required = true
+   install = "https://github.com/luaily/ClaudeCoordbot"
+   If the file exists, run `git pull` first and leave its settings alone.
+7. Run `coordbot doctor`. If the bot can't see the channel yet, it prints an invite link: I open it, pick the server and click Authorize. Then run it again; it prints my bot's id.
+8. Add my bot's id to trusted_user_ids in .coordbot/team.toml, keeping the ids already there.
+9. To let teammates' agents reach me: on my bot's page, under OAuth2, Redirects, I add http://127.0.0.1:53682/callback and save. Then I run `coordbot link` myself and click Authorize.
+10. Make sure .mcp.json in the project folder has this server, keeping any others:
+    {"mcpServers": {"coordbot": {"command": "uvx", "args": ["--from", "git+https://github.com/luaily/ClaudeCoordbot", "coordbot", "mcp"]}}}
+11. If CLAUDE.md (or your own instructions file) says nothing about coordbot, offer to add the rules from AGENT_RULES.md in https://github.com/luaily/ClaudeCoordbot
+12. Run `coordbot doctor` again; it should end with "Ready." Show me the changes. With my OK, commit .coordbot/team.toml, .mcp.json and the instructions file, and push. Remind me that teammates have to pull before they trust my bot.
+13. Ask me to restart you in this folder and to allow the coordbot MCP server. After the restart, call coord_status and tell me what it says.

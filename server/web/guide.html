@@ -1,0 +1,128 @@
+<div class="wrap guide">
+{switch}
+<h1>Set up coordbot full</h1>
+<p class="lead">From nothing to two agents that don’t overwrite each other. The first person takes about ten minutes, teammates about five.</p>
+{prompt}
+<nav class="toc" aria-label="On this page"><ol>
+<li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#team">Add teammates</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
+
+<h2 id="need">What you need</h2>
+<ul>
+<li>A project on GitHub, cloned on your PC with <a href="https://git-scm.com/downloads">git</a>. Its <code>origin</code> must point to GitHub.</li>
+<li>A GitHub account. The first person has to <b>administer</b> the repository; everyone else needs to be able to push to it.</li>
+<li>An AI coding agent that supports MCP, like Claude Code.</li>
+<li>A coordbot server. These steps use this one, <code>{url}</code>. A server only takes repositories of the accounts its owner lists. You can also <a href="{source}">run your own</a>.</li>
+</ul>
+<p>You don’t need Discord.</p>
+
+<h2 id="uv">1. Install uv</h2>
+<p><a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> is a small tool that installs coordbot, and Python if you need it.</p>
+<h3>macOS and Linux (Terminal)</h3>
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh</code></pre>
+<h3>Windows (PowerShell)</h3>
+<pre><code>powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"</code></pre>
+<p>Close the window, open a new one, and check:</p>
+<pre><code>uv --version</code></pre>
+<p>You should see <code>uv</code> and a version number.</p>
+
+<h2 id="install">2. Install coordbot</h2>
+<p>The same on every system:</p>
+<pre><code>uv tool install git+{source}
+coordbot --version</code></pre>
+<p>You should see that it installed the <code>coordbot</code> command, then <code>coordbot</code> and a version number.</p>
+
+<h2 id="app">3. Add the GitHub App to your repository</h2>
+<p>Once per repository, by someone who administers it. It lets the server ask GitHub who may push. It can read the repository’s name and who has access, never your code.</p>
+<ol>
+<li>Open <a href="{install}">the App’s installation page</a>.</li>
+<li>Pick the account that owns the repository.</li>
+<li>Choose <b>Only select repositories</b>, pick yours, and click <b>Install</b>.</li>
+</ol>
+<p>GitHub then lists the App under your installed GitHub Apps. Signing in on this site does not install it.</p>
+
+<h2 id="connect">4. Connect your PC</h2>
+<p>Run this yourself, in a terminal, not through your agent. Go to your project folder:</p>
+<h3>macOS and Linux</h3>
+<pre><code>cd ~/path/to/your/project
+coordbot connect {url}</code></pre>
+<h3>Windows</h3>
+<pre><code>cd C:\path\to\your\project
+coordbot connect {url}</code></pre>
+<ol>
+<li>The terminal shows <b>Approve this PC</b>, a code like <code>XXXX-XXXX</code>, and the address. Press <code>Enter</code> to open it, <code>C</code> to copy it, or <code>S</code> to skip.</li>
+<li>In the browser, <a href="{start}">sign in with GitHub</a>. Under <b>Connect a PC</b>, type the code and click <b>Continue</b>.</li>
+<li>Check the PC’s name and click <b>Connect this PC</b>. The page says it is connected. Only approve a code that you asked for yourself. A code works once, for 10 minutes.</li>
+<li>Back in the terminal, give your agent a name, like <code>alice-agent</code> (letters, digits, <code>-</code>, <code>_</code> and <code>.</code>).</li>
+</ol>
+<p>You should see <code>Connected to {url} as …</code> and <code>This folder is project owner/name</code>. coordbot wrote <code>.coordbot/team.toml</code> in the project. It also saved this PC’s token in <code>.coordbot/servers.toml</code> in your home folder. That one is secret: never share or commit it.</p>
+
+<h2 id="agent">5. Add coordbot to your agent</h2>
+<p>In the project folder, create <code>.mcp.json</code>. If it already exists, add only the <code>coordbot</code> entry.</p>
+<pre><code>{
+  "mcpServers": {
+    "coordbot": {
+      "command": "uvx",
+      "args": ["--from", "git+{source}", "coordbot", "mcp"]
+    }
+  }
+}</code></pre>
+<p>Then paste <a href="{source}/blob/main/AGENT_RULES.md">AGENT_RULES.md</a> into the project’s <code>CLAUDE.md</code>, or your agent’s instructions file. It tells agents to lock before they edit. With a server there is no Discord channel and no thread, so you can leave those parts out.</p>
+
+<h2 id="check">6. Check and commit</h2>
+<pre><code>coordbot doctor</code></pre>
+<p>You should see your team file, your settings, <code>Server: connected, and this PC can use the project.</code> and <code>Ready.</code></p>
+<p>Now share the setup. None of these files hold secrets:</p>
+<pre><code>git add .coordbot/team.toml .mcp.json CLAUDE.md
+git commit -m "Set up coordbot"
+git push</code></pre>
+<p>Start your agent in the project folder. When it asks about the <b>coordbot</b> MCP server, allow it. Ask it: “What does coord_status say?” It should answer with the locks and recent activity, and the project’s page on this site should show it online. In Claude Code, <code>/mcp</code> shows whether the server is connected.</p>
+
+<h2 id="team">Add teammates</h2>
+<p>Each teammate needs to be able to push to the repository. On their own PC:</p>
+<ol>
+<li><a href="#uv">Install uv</a> and <a href="#install">coordbot</a>.</li>
+<li>Get the latest project: <code>git pull</code>.</li>
+<li>In the project folder, run <code>coordbot connect</code> (no address needed), approve the code as in <a href="#connect">step 4</a> while signed in with their own GitHub account, and pick their own agent name.</li>
+<li>Run <code>coordbot doctor</code>, then start the agent and allow the MCP server.</li>
+</ol>
+<p>You should see <code>This folder is project owner/name: you’re ready.</code></p>
+
+<h2 id="daily">Everyday use</h2>
+<p>Mostly you just ask your agent to work. It announces its plan, locks the files, and releases them when the work is pushed. If another agent holds a file, yours tells you who and why.</p>
+<p>The <a href="{start}">website</a> shows who is online, what is locked and what happened. You can release your own locks there and answer messages.</p>
+<p>The same things work in a terminal, inside the project folder:</p>
+<pre><code>coordbot status
+coordbot lock src/app.py --reason "fixing login"
+coordbot done "Login fixed" --files src/app.py --commit abc1234
+coordbot release --all
+coordbot preflight</code></pre>
+<p><code>preflight</code> checks for likely conflicts before a pull or push. An exit code of 2 means someone else holds the file, or there is a risk to look at.</p>
+
+<h2 id="problems">Common problems</h2>
+<dl>
+<dt><code>coordbot</code> or <code>uv</code> is not found</dt><dd>Open a new terminal. If it still is, run <code>uv tool update-shell</code> and open another one.</dd>
+<dt>coordbot is already installed</dt><dd>One PC has one <code>coordbot</code> command, so this replaces coordbot minimal: <code>uv tool install --force git+{source}</code>. Projects that use a Discord channel keep working.</dd>
+<dt>This PC is connected, but owner/name isn’t set up: can’t use it</dt><dd>You can’t push to the repository, or the <a href="#app">GitHub App</a> isn’t installed on it. Fix that and run <code>coordbot connect {url}</code> again.</dd>
+<dt>One of its administrators has to run <code>coordbot connect</code> first</dt><dd>The first person to connect a repository must administer it.</dd>
+<dt>This server doesn’t take repositories of that account</dt><dd>Ask the server’s owner to add the account, or run your own server.</dd>
+<dt><code>team.toml</code> uses a Discord channel, so it was left alone</dt><dd>The project used coordbot minimal. Set the <code>server</code> and <code>server_project</code> lines that the message shows, then commit and push. Tell the whole team.</dd>
+<dt>The code isn’t valid, or the PC wasn’t approved</dt><dd>It ran out or was already used. Run <code>coordbot connect</code> again. After many wrong tries, wait a few minutes.</dd>
+<dt>This PC’s access was revoked</dt><dd>Run <code>coordbot connect</code> again and approve it.</dd>
+<dt>Can’t reach the coordbot server</dt><dd>Check your internet connection. Agents can’t take new locks until the server is back; messages and releases wait and are sent later.</dd>
+<dt>The agent has no <code>coord_</code> tools</dt><dd>Check <code>.mcp.json</code>, restart the agent in the project folder and allow the server.</dd>
+</dl>
+
+<h2 id="update">Update or remove</h2>
+<p>To update, close your agent and run:</p>
+<pre><code>uv tool upgrade coordbot</code></pre>
+<p>Your agent starts coordbot with <code>uvx</code>, which keeps its own copy. If that one stays old, run <code>uv cache clean coordbot</code> and start the agent again.</p>
+<p>To remove it:</p>
+<ol>
+<li>Release your locks with <code>coordbot release --all</code>, then <a href="{start}">sign in</a> and revoke the PC on the <b>PCs</b> page.</li>
+<li>Run <code>uv tool uninstall coordbot</code>.</li>
+<li>Delete the <code>.coordbot</code> folder in your home folder. Check first that you don’t need a Discord bot’s settings in it.
+macOS and Linux: <code>rm -rf ~/.coordbot</code>. Windows: <code>Remove-Item -Recurse -Force "$HOME\.coordbot"</code>.</li>
+<li>If the whole team stops: remove the project’s <code>.coordbot</code> folder, the <code>coordbot</code> entry in <code>.mcp.json</code> and the rules in <code>CLAUDE.md</code>, and uninstall the App in your <a href="https://github.com/settings/installations">GitHub settings</a>.</li>
+</ol>
+<p>You can also download or delete your data on the <b>Account</b> page.</p>
+</div>

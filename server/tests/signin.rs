@@ -808,3 +808,40 @@ async fn older_activity_has_its_own_page() {
     assert!(page.contains("step-4.") && page.contains("step-0.") && !page.contains("step-5."));
     assert!(!page.contains("Show earlier"));
 }
+
+#[tokio::test]
+async fn both_versions_have_a_page_and_a_guide() {
+    let w = world().await;
+    let mut nobody = Browser::new(&w);
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    // signed in, "/" is the dashboard, so the full page is at /about
+    for (b, home) in [(&mut nobody, "/"), (&mut alice, "/about")] {
+        let mut prompts = Vec::new();
+        for (path, minimal) in [
+            (home, false),
+            ("/guide", false),
+            ("/minimal", true),
+            ("/minimal/guide", true),
+        ] {
+            let (status, _, page) = b.get(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            let current = format!(r#"<a href="{path}" aria-current="page">"#);
+            assert!(page.contains(&current), "{path}");
+            assert_eq!(page.matches("aria-current").count(), 1, "{path}");
+            let body = page.split("<body class=\"").nth(1).unwrap();
+            let class = body.split('"').next().unwrap();
+            assert_eq!(class.ends_with(" minimal"), minimal, "{path}");
+            assert!(page.contains(r#"data-copy="setup-prompt" hidden"#));
+            let prompt = page.split(r#"<pre id="setup-prompt">"#).nth(1).unwrap();
+            prompts.push(prompt.split("</pre>").next().unwrap().to_string());
+            let left = ["{switch}", "{plan}", "{url}", "{source}", "{install}"];
+            assert!(!left.iter().any(|l| page.contains(l)), "{path}");
+        }
+        // a page and its guide copy the same prompt
+        assert_eq!(prompts[0], prompts[1]);
+        assert_eq!(prompts[2], prompts[3]);
+        assert!(prompts[0].contains(&format!("coordbot connect {}", w.url)));
+        assert!(prompts[0].contains("/apps/coordbot-test/installations/new"));
+        assert!(prompts[2].contains("coordbot setup") && !prompts[2].contains("coordbot connect"));
+    }
+}
