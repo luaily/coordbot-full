@@ -32,6 +32,25 @@
   document.addEventListener("visibilitychange", look);
 })();
 
+// The setup prompt: the button copies the text the page shows.
+(() => {
+  for (const button of document.querySelectorAll("[data-copy]")) {
+    const text = document.getElementById(button.dataset.copy);
+    const status = button.closest(".prompt").querySelector("[role=status]");
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(text.textContent);
+        status.textContent = "Copied. Paste it to your AI agent.";
+      } catch {
+        text.closest("details").open = true;
+        getSelection().selectAllChildren(text);
+        status.textContent = "Couldn’t copy. The prompt is selected below: press Ctrl+C (⌘C on a Mac).";
+      }
+    });
+    button.hidden = false;
+  }
+})();
+
 // The public page: plays the sample once it is in view, and lets people stop all movement.
 (() => {
   const demo = document.getElementById("demo");

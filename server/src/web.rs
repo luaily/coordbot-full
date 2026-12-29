@@ -79,6 +79,9 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(home))
         .route("/about", get(about))
+        .route("/guide", get(guide))
+        .route("/minimal", get(minimal))
+        .route("/minimal/guide", get(minimal_guide))
         .route("/style.css", get(style))
         .route("/app.js", get(script))
         .route("/logo.svg", get(logo))
@@ -97,6 +100,22 @@ pub fn routes() -> Router<AppState> {
 /// Whoever runs a changed version points `repository` in Cargo.toml at their own.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
+/// coordbot minimal: the version without a server.
+const MINIMAL_SOURCE: &str = "https://github.com/luaily/ClaudeCoordbot";
+
+/// Which coordbot a public page is about. It picks the page's colours and links.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Version {
+    Full,
+    Minimal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doc {
+    Home,
+    Guide,
+}
+
 // ---------- pages ----------
 
 pub(crate) fn esc(s: &str) -> String {
@@ -114,7 +133,7 @@ pub(crate) fn esc(s: &str) -> String {
     out
 }
 
-const LOGO: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="#ff4800" stroke-width="3" d="M7 13V7h6M19 7h6v6M25 19v6h-6M13 25H7v-6"/><path fill="#fff" d="M12 12h8v8h-8z"/></svg>"##;
+const LOGO: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true"><path class="mark" fill="none" stroke="#ff4800" stroke-width="3" d="M7 13V7h6M19 7h6v6M25 19v6h-6M13 25H7v-6"/><path fill="#fff" d="M12 12h8v8h-8z"/></svg>"##;
 
 /// Changes when a file does, so browsers can keep the old one for long.
 static VERSION: LazyLock<String> = LazyLock::new(|| {
@@ -140,6 +159,17 @@ pub(crate) fn page(
     title: &str,
     body: &str,
 ) -> Response {
+    frame(status, who, tab, Version::Full, title, body)
+}
+
+fn frame(
+    status: StatusCode,
+    who: Option<&Signed>,
+    tab: Tab,
+    of: Version,
+    title: &str,
+    body: &str,
+) -> Response {
     let menu = if who.is_some() {
         [
             ("/", "Projects", Tab::Projects),
@@ -155,14 +185,36 @@ pub(crate) fn page(
             format!(r#"<a href="{to}"{here}>{name}</a>"#)
         })
         .concat()
+    } else if of == Version::Minimal {
+        // minimal has no accounts, so there is nothing to sign in to
+        format!(
+            r#"<a href="{MINIMAL_SOURCE}">Source</a><a class="button" href="/minimal/guide">Set it up</a>"#
+        )
     } else {
         format!(r#"<a href="{SOURCE}">Source</a><a class="button" href="/login">Sign in</a>"#)
     };
-    let class = if who.is_some() { "private" } else { "public" };
+    let mut class = String::from(if who.is_some() { "private" } else { "public" });
+    let (colour, about, setup, other) = match of {
+        Version::Full => (
+            "#000000",
+            "/about",
+            "/guide",
+            r#"<a href="/minimal">coordbot minimal</a>"#,
+        ),
+        Version::Minimal => {
+            class.push_str(" minimal");
+            (
+                "#2a2a2a",
+                "/minimal",
+                "/minimal/guide",
+                r#"<a href="/about">coordbot full</a>"#,
+            )
+        }
+    };
     let version = &*VERSION;
     let html = format!(
         r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#000000">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="{colour}">
 <link rel="icon" href="/logo.svg"><link rel="preload" href="/roboto.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css?v={version}"><script src="/app.js?v={version}" defer></script></head>
 <body class="{class}"><header class="top"><div class="wrap"><a class="logo" href="/" aria-label="coordbot, start page">{LOGO}<span>coordbot</span></a>
@@ -170,8 +222,8 @@ pub(crate) fn page(
 <footer class="foot wrap"><div class="panel"><span class="logo">{LOGO}<span>coordbot</span></span>
 <p>Keeps AI coding agents that share a repository from overwriting each other.</p>
 <p class="small dim">Copyright 2026 luaily and contributors. Free software under the GNU AGPL, version 3 or later, without any warranty.</p></div>
-<nav aria-label="More"><div><h2>coordbot</h2><ul><li><a href="/about">What it does</a></li><li><a href="/about#setup">Set it up</a></li></ul></div>
-<div><h2>Source</h2><ul><li><a href="{SOURCE}">This server and its client</a></li><li><a href="https://github.com/luaily/ClaudeCoordbot">coordbot minimal</a></li>
+<nav aria-label="More"><div><h2>coordbot</h2><ul><li><a href="{about}">What it does</a></li><li><a href="{setup}">Set it up</a></li><li>{other}</li></ul></div>
+<div><h2>Source</h2><ul><li><a href="{SOURCE}">This server and its client</a></li><li><a href="{MINIMAL_SOURCE}">Source of coordbot minimal</a></li>
 <li><a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPLv3 license</a></li></ul></div></nav></footer></body></html>"##,
         title = esc(title),
     );
@@ -356,28 +408,117 @@ async fn roboto_mono() -> Response {
 async fn home(State(state): State<AppState>, headers: HeaderMap) -> Page {
     match Signed::find(&state, &headers).await? {
         Some(me) => dashboard::projects(&state, &me).await,
-        None => Ok(public(&state, None)),
+        None => Ok(public(&state, None, Version::Full, Doc::Home)),
     }
 }
 
 async fn about(State(state): State<AppState>, headers: HeaderMap) -> Page {
-    let me = Signed::find(&state, &headers).await?;
-    Ok(public(&state, me.as_ref()))
+    shown(state, headers, Version::Full, Doc::Home).await
 }
 
-fn public(state: &AppState, who: Option<&Signed>) -> Response {
-    let url = state.sign_in.as_ref().map(|s| s.url.as_str());
+async fn guide(State(state): State<AppState>, headers: HeaderMap) -> Page {
+    shown(state, headers, Version::Full, Doc::Guide).await
+}
+
+async fn minimal(State(state): State<AppState>, headers: HeaderMap) -> Page {
+    shown(state, headers, Version::Minimal, Doc::Home).await
+}
+
+async fn minimal_guide(State(state): State<AppState>, headers: HeaderMap) -> Page {
+    shown(state, headers, Version::Minimal, Doc::Guide).await
+}
+
+async fn shown(state: AppState, headers: HeaderMap, of: Version, doc: Doc) -> Page {
+    let me = Signed::find(&state, &headers).await?;
+    Ok(public(&state, me.as_ref(), of, doc))
+}
+
+/// The links between the two versions: the same kind of page for the other one.
+fn switch(signed_in: bool, of: Version, doc: Doc) -> String {
+    let full = match doc {
+        Doc::Guide => "/guide",
+        // signed in, "/" is the dashboard
+        Doc::Home if signed_in => "/about",
+        Doc::Home => "/",
+    };
+    let minimal = match doc {
+        Doc::Home => "/minimal",
+        Doc::Guide => "/minimal/guide",
+    };
+    let links = [
+        (full, "Full", "own server", Version::Full),
+        (minimal, "Minimal", "Discord", Version::Minimal),
+    ]
+    .map(|(to, name, how, v)| {
+        let here = if v == of {
+            r#" aria-current="page""#
+        } else {
+            ""
+        };
+        format!(r#"<a href="{to}"{here}>{name} <small>{how}</small></a>"#)
+    })
+    .concat();
+    format!(r#"<div class="switch"><nav class="versions" aria-label="Version">{links}</nav></div>"#)
+}
+
+/// The prompt people give their AI agent: a button to copy it, and the text itself.
+/// The script copies what the page shows, so the two can't differ.
+fn prompt_box(prompt: &str) -> String {
+    format!(
+        r#"<div class="prompt"><div class="buttons"><button class="button" type="button" data-copy="setup-prompt" hidden>Copy the setup prompt</button></div>
+<p class="small" role="status"></p><p class="small dim">Paste it to your AI coding agent (like Claude Code) in your project’s folder, and it walks you through the setup.</p>
+<details><summary>Read the setup prompt</summary><pre id="setup-prompt">{}</pre></details></div>"#,
+        esc(prompt.trim_end())
+    )
+}
+
+fn public(state: &AppState, who: Option<&Signed>, of: Version, doc: Doc) -> Response {
+    let sign_in = state.sign_in.as_ref();
+    let url = sign_in.map_or("https://your-server", |s| s.url.as_str());
+    let install = sign_in.map_or_else(
+        || format!("{SOURCE}/blob/main/server/README.md#register-the-github-app-once"),
+        |s| s.github.install_url(),
+    );
     let (start, label) = match who {
         Some(_) => ("/", "Open your projects"),
         None => ("/login", "Sign in with GitHub"),
     };
-    let body = include_str!("../web/landing.html")
+    let (template, prompt, title) = match (of, doc) {
+        (Version::Full, Doc::Home) => (
+            include_str!("../web/landing.html"),
+            include_str!("../web/prompt-full.txt"),
+            "coordbot: one file, one agent",
+        ),
+        (Version::Full, Doc::Guide) => (
+            include_str!("../web/guide.html"),
+            include_str!("../web/prompt-full.txt"),
+            "Set up coordbot full",
+        ),
+        (Version::Minimal, Doc::Home) => (
+            include_str!("../web/landing-minimal.html"),
+            include_str!("../web/prompt-minimal.txt"),
+            "coordbot minimal: one file, one agent",
+        ),
+        (Version::Minimal, Doc::Guide) => (
+            include_str!("../web/guide-minimal.html"),
+            include_str!("../web/prompt-minimal.txt"),
+            "Set up coordbot minimal",
+        ),
+    };
+    let prompt = prompt
         .replace("{source}", SOURCE)
-        .replace("{url}", &esc(url.unwrap_or("https://your-server")))
+        .replace("{url}", url)
+        .replace("{install}", &install);
+    let body = template
+        .replace("{switch}", &switch(who.is_some(), of, doc))
+        .replace("{plan}", include_str!("../web/plan.html"))
+        .replace("{source}", SOURCE)
+        .replace("{url}", &esc(url))
+        .replace("{install}", &esc(&install))
         .replace("{start}", start)
-        .replace("{start_label}", label);
-    let title = "coordbot: one file, one agent";
-    page(StatusCode::OK, who, Tab::None, title, &body)
+        .replace("{start_label}", label)
+        .replace("{prompt}", &prompt_box(&prompt));
+    frame(StatusCode::OK, who, Tab::None, of, title, &body)
 }
 
 pub(crate) fn ago(t: i64) -> String {

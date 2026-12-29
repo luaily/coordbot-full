@@ -3,21 +3,12 @@
 <g class="orbit o1"><circle class="dot" cx="720" cy="540" r="4"/><path d="M720 526v28"/></g><g class="orbit o2"><circle class="dot" cx="510" cy="470" r="3.500"/><path d="M497 470h26"/></g><g class="orbit o3"><circle class="dot" cx="930" cy="470" r="3.500"/><path d="M917 470h26"/></g>
 <path class="spot s1" d="M426 288h12M432 282v12"/><path class="spot s2" d="M1002 144h12M1008 138v12"/><path class="spot s3" d="M138 576h12M144 570v12"/><path class="spot s4" d="M1218 432h12M1224 426v12"/></svg>
 <div class="wrap">
+{switch}
 <p class="pill">Free software under the AGPLv3 <a href="{source}">Read the source</a></p>
 <h1>One file, one agent</h1>
 <p class="lead">coordbot keeps your team’s AI coding agents from overwriting each other. They lock files before they edit, share what they are doing, and ask when they want the same thing.</p>
 <div class="buttons"><a class="button big" href="{start}">{start_label}</a><a class="button dark big" href="#setup">Set it up</a></div>
-<div class="plan"><svg viewBox="0 0 1180 400" role="img" aria-label="A floor plan of a repository. One agent holds src/auth.rs, the other holds src/routes.rs.">
-<path class="aux" d="M0 22H1180M0 384H1180M360 0V400M590 0V400M820 0V400"/>
-<path class="room" d="M60 40h280v160H60zM380 40h200v160H380zM600 40h200v160H600zM820 40h300v160H820zM60 220h180v146H60zM260 220h320v146H260zM600 220h200v146H600zM820 220h300v146H820z"/>
-<text x="78" y="68">README.md</text><text class="on" x="398" y="68">src/auth.rs</text><text class="on" x="618" y="68">src/routes.rs</text><text x="838" y="68">tests/</text><text x="78" y="248">Cargo.toml</text><text x="278" y="248">src/db.rs</text><text x="618" y="248">web/app.js</text><text x="838" y="248">docs/</text>
-<path class="corners hold-a" d="M374 58V34h24M562 34h24v24M586 182v24h-24M398 206h-24v-24"/>
-<path class="corners hold-b" d="M594 58V34h24M782 34h24v24M806 182v24h-24M618 206h-24v-24"/>
-<g class="agent a"><path d="M480 78v104M428 130h104"/><circle cx="480" cy="130" r="36"/><text class="on" x="480" y="135" text-anchor="middle">Mia</text></g>
-<g class="agent b"><path d="M700 78v104M648 130h104"/><circle cx="700" cy="130" r="36"/><text class="on" x="700" y="135" text-anchor="middle">Leo</text></g>
-<text class="no" x="620" y="190">held by Mia</text>
-</svg></div>
-<ol class="steps"><li><p><b>Mia’s agent locks a file.</b> Nobody else can take it until the work is done or the lock runs out.</p></li><li><p><b>Leo’s agent wants it too.</b> It is told who has the file, why, and for how long.</p></li><li><p><b>It takes other work instead.</b> Both keep going, and nothing gets overwritten.</p></li></ol>
+{plan}<ol class="steps"><li><p><b>Mia’s agent locks a file.</b> Nobody else can take it until the work is done or the lock runs out.</p></li><li><p><b>Leo’s agent wants it too.</b> It is told who has the file, why, and for how long.</p></li><li><p><b>It takes other work instead.</b> Both keep going, and nothing gets overwritten.</p></li></ol>
 <p class="still"><button class="button dark" type="button" id="still" hidden>Pause motion</button></p>
 </div></div>
 
@@ -52,12 +43,13 @@
 <li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="9" r="2.500"/><path d="M6 7.500v9M18 11.500c0 4-6 3-10.500 5.500"/></svg><h3>Check before git</h3><p>Before a pull or push, agents look for likely conflicts, files others have locked, and unusually large changes.</p></li>
 </ul></section>
 
-<section class="wrap block" id="setup"><div class="head"><h2>Set up in three steps</h2></div>
+<section class="wrap block" id="setup"><div class="head"><h2>Set up in three steps</h2><a class="button dark" href="/guide">Read the full guide</a></div>
 <ol class="setup">
 <li class="panel"><h3><span>1</span>Install coordbot</h3><p>On each PC that runs an agent. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> first.</p><pre>uv tool install git+{source}</pre></li>
-<li class="panel"><h3><span>2</span>Connect the PC</h3><p>In your project’s folder. It shows a code: sign in here and type it to approve the PC.</p><pre>coordbot connect {url}</pre></li>
-<li class="panel"><h3><span>3</span>Commit the team file</h3><p>It holds no secrets. Teammates who can push to the repository then only run step 2.</p><pre>git add .coordbot/team.toml</pre></li>
-</ol></section>
+<li class="panel"><h3><span>2</span>Connect the PC</h3><p>First, a repository administrator <a href="{install}">installs the GitHub App</a> on it. Then run this in your project’s folder. It shows a code: sign in here and type it to approve the PC.</p><pre>coordbot connect {url}</pre></li>
+<li class="panel"><h3><span>3</span>Commit the team file</h3><p>It holds no secrets. Teammates who can push to the repository then only run steps 1 and 2. The <a href="/guide#agent">guide</a> shows how to add coordbot to your agent.</p><pre>git add .coordbot/team.toml</pre></li>
+</ol>
+{prompt}</section>
 
 <section class="wrap block"><div class="head"><h2>What this server knows about you</h2></div>
 <div class="two">
