@@ -212,6 +212,9 @@ summary{cursor:pointer;color:#fff;width:fit-content;padding:.25rem 0}
 @media (prefers-reduced-motion:no-preference){.minimal .plan{animation:said .5s ease-out both}}
 .minimal .sample{grid-template-columns:minmax(0,1fr)}
 
+.minimal .plan .no{display:none} /* only makes sense while it plays */
+.also{margin-top:1rem}
+
 /* footer */
 .foot{padding:var(--gap) 0 2.5rem;display:grid;grid-template-columns:1.2fr 1fr;gap:2.5rem;align-items:start}
 .foot .panel{display:grid;gap:1.25rem;clip-path:polygon(0 0,100% 0,100% 72%,86% 100%,0 100%);padding-bottom:2.25rem}
@@ -287,3 +290,10 @@ input::placeholder{color:#777}
  .nav a:not(.button){padding:0 .6rem}
 }
 .license{margin-top:1.5rem;max-width:46rem}
+
+/* profile pictures */
+.face{width:1.5rem;height:1.5rem;border-radius:50%;object-fit:cover;vertical-align:-.4rem;margin-right:.5rem;background:var(--raised)}
+.online .face{flex:none;margin:0}
+.online li::before{margin-top:.5rem}
+.who{display:flex;align-items:center;gap:1rem;overflow-wrap:anywhere}
+.who .face{width:4rem;height:4rem;margin:0;flex:none}

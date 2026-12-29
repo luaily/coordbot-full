@@ -31,6 +31,10 @@ After creating it: note the **Client ID**, press **Generate a new client secret*
 
 The secret and the key belong only on the server, in files only its user can read (`chmod 600`). Never commit them or paste them into a chat.
 
+## Sign-in with Discord (optional)
+
+People always start with GitHub, because it decides which projects they can use. On their account page they can link Discord, and after that either one signs them in. To turn it on, make an application at <https://discord.com/developers/applications>. Under **OAuth2**, add the redirect `https://your-server/callback/discord` and copy the client ID and client secret. It needs no bot and no other permission.
+
 ## Run
 
 | Setting | Meaning |
@@ -43,6 +47,8 @@ The secret and the key belong only on the server, in files only its user can rea
 | `COORDBOT_GITHUB_CLIENT_ID` | the App's client ID |
 | `COORDBOT_GITHUB_SECRET_FILE` | file with the client secret |
 | `COORDBOT_GITHUB_KEY_FILE` | the downloaded `.pem` file |
+| `COORDBOT_DISCORD_CLIENT_ID` | optional: a Discord application's client ID, to let people sign in with Discord too |
+| `COORDBOT_DISCORD_SECRET_FILE` | file with that application's client secret |
 
 To try it on a VM, add `COORDBOT_DEV=1`, set `COORDBOT_URL=http://127.0.0.1:8787`, and forward the port from your own computer: `ssh -N -L 8787:127.0.0.1:8787 user@vm`.
 
@@ -99,6 +105,18 @@ coordbot connect http://127.0.0.1:8787 --token
 ```
 
 `tests/test_server_client.py` can run its scenarios against a real server; its first lines say how.
+
+## Move a project from coordbot minimal
+
+```bash
+coordbot migrate https://your-server
+```
+
+One person runs it in the project folder, while nobody holds a file in the Discord channel. It replaces the channel in `.coordbot/team.toml` with the server, points `.mcp.json` to this repository, and offers to tell the channel. Teammates pull, install full and run `coordbot connect`; until then their coordbot stops with an error instead of using the old locks. The history stays in Discord.
+
+## Pictures
+
+People can type the email address of their [Gravatar](https://gravatar.com/) on the account page. The server keeps its hash, fetches the picture itself, looks for a new one once a day, and shows it only to people who share a project. Everyone else sees an initial.
 
 ## API
 

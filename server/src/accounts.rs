@@ -3,6 +3,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
+use crate::discord::DiscordUser;
 use crate::store::{hash, Result, Store};
 
 /// Access lapses when GitHub hasn't confirmed it for this long.
@@ -116,6 +117,57 @@ impl Store {
                         github_id: r.get(2)?,
                     })
                 },
+            )
+            .optional()?)
+    }
+
+    // ---------- Discord, linked to an account ----------
+
+    /// False: that Discord account already belongs to somebody else here.
+    pub fn link_discord(&self, user: i64, discord: &DiscordUser, now: i64) -> Result<bool> {
+        let n = self.conn.execute(
+            "INSERT INTO discord_links (user_id, discord_id, name, linked_at)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM discord_links WHERE discord_id = ?2 AND user_id <> ?1)
+             ON CONFLICT (user_id) DO UPDATE SET discord_id = excluded.discord_id,
+               name = excluded.name, linked_at = excluded.linked_at",
+            params![user, discord.id, discord.name, now],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn unlink_discord(&self, user: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM discord_links WHERE user_id = ?1",
+            params![user],
+        )?;
+        Ok(())
+    }
+
+    pub fn discord_of(&self, user: i64) -> Result<Option<DiscordUser>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT discord_id, name FROM discord_links WHERE user_id = ?1",
+                params![user],
+                |r| {
+                    Ok(DiscordUser {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The account this Discord user linked. None: nobody did.
+    pub fn sign_in_with_discord(&self, discord: &DiscordUser) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "UPDATE discord_links SET name = ?2 WHERE discord_id = ?1 RETURNING user_id",
+                params![discord.id, discord.name],
+                |r| r.get(0),
             )
             .optional()?)
     }

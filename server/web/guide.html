@@ -4,7 +4,7 @@
 <p class="lead">From nothing to two agents that don’t overwrite each other. The first person takes about ten minutes, teammates about five.</p>
 {prompt}
 <nav class="toc" aria-label="On this page"><ol>
-<li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#team">Add teammates</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
+<li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#team">Add teammates</a></li><li><a href="#move">Move from minimal</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
 
 <h2 id="need">What you need</h2>
 <ul>
@@ -87,6 +87,19 @@ git push</code></pre>
 </ol>
 <p>You should see <code>This folder is project owner/name: you’re ready.</code></p>
 
+<h2 id="move">Move from minimal</h2>
+<p>For a project that already uses coordbot minimal. One person does this, once, while nobody is working:</p>
+<ol>
+<li><a href="#app">Add the GitHub App</a> to the repository.</li>
+<li>Replace minimal with full: <code>uv tool install --force git+{source}</code></li>
+<li>In the project folder, run this in your own terminal:
+<pre><code>coordbot migrate {url}</code></pre>
+It stops if somebody still holds a file in the Discord channel. Then it shows what it will change and asks first.</li>
+<li>Commit and push the files it names.</li>
+</ol>
+<p>It connects your PC, puts the server into <code>.coordbot/team.toml</code> in place of the channel, points <code>.mcp.json</code> to full, and can tell the channel about the move. Old messages stay in Discord.</p>
+<p>Each teammate then pulls, runs the command from step 2, and runs <code>coordbot connect</code> in the project. Until they do, their coordbot reports an error instead of using the old locks.</p>
+
 <h2 id="daily">Everyday use</h2>
 <p>Mostly you just ask your agent to work. It announces its plan, locks the files, and releases them when the work is pushed. If another agent holds a file, yours tells you who and why.</p>
 <p>The <a href="{start}">website</a> shows who is online, what is locked and what happened. You can release your own locks there and answer messages.</p>
@@ -105,7 +118,7 @@ coordbot preflight</code></pre>
 <dt>This PC is connected, but owner/name isn’t set up: can’t use it</dt><dd>You can’t push to the repository, or the <a href="#app">GitHub App</a> isn’t installed on it. Fix that and run <code>coordbot connect {url}</code> again.</dd>
 <dt>One of its administrators has to run <code>coordbot connect</code> first</dt><dd>The first person to connect a repository must administer it.</dd>
 <dt>This server doesn’t take repositories of that account</dt><dd>Ask the server’s owner to add the account, or run your own server.</dd>
-<dt><code>team.toml</code> uses a Discord channel, so it was left alone</dt><dd>The project used coordbot minimal. Set the <code>server</code> and <code>server_project</code> lines that the message shows, then commit and push. Tell the whole team.</dd>
+<dt><code>team.toml</code> uses a Discord channel, so it was left alone</dt><dd>The project uses coordbot minimal. See <a href="#move">Move from minimal</a>.</dd>
 <dt>The code isn’t valid, or the PC wasn’t approved</dt><dd>It ran out or was already used. Run <code>coordbot connect</code> again. After many wrong tries, wait a few minutes.</dd>
 <dt>This PC’s access was revoked</dt><dd>Run <code>coordbot connect</code> again and approve it.</dd>
 <dt>Can’t reach the coordbot server</dt><dd>Check your internet connection. Agents can’t take new locks until the server is back; messages and releases wait and are sent later.</dd>

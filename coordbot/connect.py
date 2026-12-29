@@ -151,7 +151,10 @@ async def _connect_folder(url: str, token: str, folder: Path, team: Team | None)
     if team is not None and (team.server, team.server_project) == (url, number):
         return ui.ok(f"This folder is project {name}: you're ready.")
     if team is not None:
-        now = f"project {team.server_project} on {team.server}" if team.server else "a Discord channel"
+        if not team.server:
+            return ui.warn(f"{team.path} uses a Discord channel, so I left it alone. To move the whole team to {name}, "
+                           f"run: coordbot migrate {url}")
+        now = f"project {team.server_project} on {team.server}"
         return ui.warn(f"{team.path} uses {now}, so I left it alone. To switch the whole team to {name}, set these in "
                        f'it and commit it:\n  server = "{url}"\n  server_project = {number}')
     code, top = run_git(["rev-parse", "--show-toplevel"], folder)

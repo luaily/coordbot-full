@@ -13,8 +13,13 @@
 //! COORDBOT_GITHUB_SECRET_FILE  file with the App's client secret
 //! COORDBOT_GITHUB_KEY_FILE     file with the App's private key (.pem)
 //!
+//! Signing in with Discord too, for people who linked it (both, or none):
+//! COORDBOT_DISCORD_CLIENT_ID    the Discord application's client ID
+//! COORDBOT_DISCORD_SECRET_FILE  file with its client secret
+//!
 //! Test accounts are made with the `dev-` commands (needs COORDBOT_DEV=1). In that mode
-//! COORDBOT_GITHUB_WEB and COORDBOT_GITHUB_API can point to a stand-in for GitHub.
+//! COORDBOT_GITHUB_WEB, COORDBOT_GITHUB_API, COORDBOT_DISCORD_WEB and COORDBOT_GRAVATAR_WEB can
+//! point to stand-ins.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -25,7 +30,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use coordbot_server::access::keep_checking;
 use coordbot_server::api::{router, AppState};
 use coordbot_server::backup::{backup, KEEP};
+use coordbot_server::discord::Discord;
 use coordbot_server::github::{GitHub, Settings};
+use coordbot_server::pictures::Gravatar;
 use coordbot_server::store::{new_token, Limits, Store};
 use coordbot_server::web::SignIn;
 
@@ -150,7 +157,7 @@ fn sign_in() -> Result<Option<SignIn>, Error> {
         let path = need(name)?;
         Ok(std::fs::read(&path).map_err(|e| format!("{name}: can't read {path}: {e}"))?)
     };
-    let github = |name: &str, real: &str| match std::env::var(name) {
+    let address = |name: &str, real: &str| match std::env::var(name) {
         Ok(v) if dev_mode() => v,
         _ => real.to_string(),
     };
@@ -161,11 +168,22 @@ fn sign_in() -> Result<Option<SignIn>, Error> {
             .to_string(),
         private_key: file("COORDBOT_GITHUB_KEY_FILE")?,
         app_slug: need("COORDBOT_GITHUB_APP")?,
-        web: github("COORDBOT_GITHUB_WEB", "https://github.com"),
-        api: github("COORDBOT_GITHUB_API", "https://api.github.com"),
+        web: address("COORDBOT_GITHUB_WEB", "https://github.com"),
+        api: address("COORDBOT_GITHUB_API", "https://api.github.com"),
     };
+    let discord = match need("COORDBOT_DISCORD_CLIENT_ID") {
+        Ok(id) => {
+            let secret = String::from_utf8(file("COORDBOT_DISCORD_SECRET_FILE")?)?;
+            let web = address("COORDBOT_DISCORD_WEB", "https://discord.com");
+            Some(Arc::new(Discord::new(id, secret.trim().into(), web)?))
+        }
+        Err(_) => None,
+    };
+    let gravatar = Gravatar::new(address("COORDBOT_GRAVATAR_WEB", "https://gravatar.com"))?;
     Ok(Some(SignIn {
         github: Arc::new(GitHub::new(settings)?),
+        discord,
+        gravatar: Arc::new(gravatar),
         url,
         owners: need("COORDBOT_REPO_OWNERS")?
             .split(',')

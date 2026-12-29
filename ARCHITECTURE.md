@@ -120,7 +120,7 @@ Both projects are AGPL-3.0-or-later. Whoever runs a changed version for others m
 3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
 4. **Dashboard** and public page.
 5. **Deploy** (files done, in `server/deploy`; waits for the tunnel and the App's keys): systemd service, Cloudflare Tunnel, backups and limits.
-6. **Discord:** account link and pings.
+6. **Discord:** account link and second sign-in (done); pings (not yet). Moving a project over from minimal: `coordbot migrate` (done).
 7. **Setup:** jumpstart becomes sign in, approve this PC, pick a folder.
 
 Do not invite outside users before step 3 is finished and reviewed.

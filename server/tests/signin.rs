@@ -14,7 +14,9 @@ use axum::{Json, Router};
 use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use coordbot_server::access::keep_checking;
 use coordbot_server::api::{router, AppState};
+use coordbot_server::discord::Discord;
 use coordbot_server::github::{GitHub, Settings};
+use coordbot_server::pictures::{email_hash, Gravatar};
 use coordbot_server::store::{new_token, Limits, Store};
 use coordbot_server::web::SignIn;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
@@ -36,6 +38,10 @@ struct Hub {
     down: bool,
     challenge: String,
     calls: usize,
+    /// who is signed in at Discord in the browser: (id, name)
+    discord: (&'static str, &'static str),
+    /// email hash -> what Gravatar has
+    pictures: HashMap<String, Vec<u8>>,
 }
 
 type Shared = Arc<Mutex<Hub>>;
@@ -163,6 +169,43 @@ async fn permission(
     Json(json!({"permission": p, "user": {"id": id, "login": login}})).into_response()
 }
 
+async fn discord_authorize(
+    State(hub): State<Shared>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Redirect {
+    assert_eq!((&*q["client_id"], &*q["scope"]), ("77", "identify"));
+    hub.lock().unwrap().challenge = q["code_challenge"].clone();
+    let (to, state) = (&q["redirect_uri"], &q["state"]);
+    Redirect::to(&format!("{to}?code=dgood&state={state}"))
+}
+
+async fn discord_token(
+    State(hub): State<Shared>,
+    Form(f): Form<HashMap<String, String>>,
+) -> Response {
+    let hub = hub.lock().unwrap();
+    let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(&f["code_verifier"]));
+    if f["client_secret"] != "d1scord" || f["code"] != "dgood" || challenge != hub.challenge {
+        return (Code::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))).into_response();
+    }
+    Json(json!({"access_token": "dtoken"})).into_response()
+}
+
+async fn discord_me(State(hub): State<Shared>, h: HeaderMap) -> Response {
+    if bearer(&h) != "dtoken" {
+        return no(Code::UNAUTHORIZED);
+    }
+    let (id, name) = hub.lock().unwrap().discord;
+    Json(json!({"id": id, "username": name})).into_response()
+}
+
+async fn gravatar(State(hub): State<Shared>, Path(hash): Path<String>) -> Response {
+    match hub.lock().unwrap().pictures.get(&hash) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => no(Code::NOT_FOUND),
+    }
+}
+
 async fn serve(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -214,6 +257,8 @@ async fn world_for(owner: &str) -> World {
         down: false,
         challenge: String::new(),
         calls: 0,
+        discord: ("900719925474099312", "ali<b>ce"),
+        pictures: HashMap::new(),
     }));
     let fake = serve(
         Router::new()
@@ -228,6 +273,10 @@ async fn world_for(owner: &str) -> World {
                 get(permission),
             )
             .route("/app/installations/{id}/access_tokens", post(access_tokens))
+            .route("/oauth2/authorize", get(discord_authorize))
+            .route("/api/v10/oauth2/token", post(discord_token))
+            .route("/api/v10/users/@me", get(discord_me))
+            .route("/avatar/{hash}", get(gravatar))
             .with_state(hub.clone()),
     )
     .await;
@@ -238,7 +287,7 @@ async fn world_for(owner: &str) -> World {
             private_key: private,
             app_slug: "coordbot-test".into(),
             web: fake.clone(),
-            api: fake,
+            api: fake.clone(),
         })
         .unwrap(),
     );
@@ -250,6 +299,10 @@ async fn world_for(owner: &str) -> World {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let state = AppState::new(store, Duration::from_millis(200)).with_sign_in(SignIn {
         github: github.clone(),
+        discord: Some(Arc::new(
+            Discord::new("77".into(), "d1scord".into(), fake.clone()).unwrap(),
+        )),
+        gravatar: Arc::new(Gravatar::new(fake).unwrap()),
         url: url.clone(),
         owners: vec![owner.into()],
     });
@@ -396,6 +449,8 @@ impl World {
             if done() {
                 break;
             }
+            // again each time: an earlier, aborted check may still write its own next time
+            self.admin.check_again_at(project, 0).unwrap();
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(done(), "the check did nothing");
@@ -699,7 +754,7 @@ async fn text_from_agents_stays_text() {
     let mut b = Browser::sign_in(&w, 1, "alice").await;
     let (_, _, page) = b.get(&format!("/projects/{id}")).await;
     assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-    for tag in ["<script>alert", "<img", "<i>", "<u>", "<b>.rs"] {
+    for tag in ["<script>alert", "<img src=x", "<i>", "<u>", "<b>.rs"] {
         assert!(!page.contains(tag), "{tag}");
     }
     let res = w.http.get(&w.url).send().await.unwrap();
@@ -844,4 +899,123 @@ async fn both_versions_have_a_page_and_a_guide() {
         assert!(prompts[0].contains("/apps/coordbot-test/installations/new"));
         assert!(prompts[2].contains("coordbot setup") && !prompts[2].contains("coordbot connect"));
     }
+}
+
+impl Browser<'_> {
+    /// Goes to Discord and back. Returns where that ended and the page.
+    async fn discord(&mut self, start: &str) -> (StatusCode, String, String) {
+        let (_, there, _) = self.get(start).await;
+        assert!(there.contains("/oauth2/authorize"), "{there}");
+        let (_, back, _) = self.get(&there).await;
+        self.get(&back).await
+    }
+}
+
+#[tokio::test]
+async fn discord_is_a_second_way_in() {
+    let w = world().await;
+    // Discord alone opens nothing
+    let mut b = Browser::new(&w);
+    let (status, _, page) = b.discord("/login/discord").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(page.contains("Sign in with GitHub") && !b.cookies.contains_key("session"));
+    // linking needs somebody signed in
+    let (status, to, _) = b.get("/account/discord/link").await;
+    assert_eq!((status, to.as_str()), (StatusCode::SEE_OTHER, "/"));
+
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    let (status, to, _) = alice.discord("/account/discord/link").await;
+    assert_eq!((status, to.as_str()), (StatusCode::SEE_OTHER, "/account"));
+    let (_, _, page) = alice.get("/account").await;
+    assert!(page.contains("ali&lt;b&gt;ce") && page.contains("Unlink Discord"));
+    let (_, _, data) = alice.get("/account/export").await;
+    assert!(data.contains("900719925474099312"));
+
+    // now it signs her in
+    let (status, to, _) = b.discord("/login/discord").await;
+    assert_eq!((status, to.as_str()), (StatusCode::SEE_OTHER, "/"));
+    let (_, _, page) = b.get("/account").await;
+    assert!(page.contains("alice"));
+
+    // the same Discord account can't be linked twice
+    let mut bob = Browser::sign_in(&w, 2, "bob").await;
+    let (status, _, _) = bob.discord("/account/discord/link").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // unlinked: Discord opens nothing again
+    let key = alice.key().await;
+    alice
+        .post("/account/discord/unlink", &[("key", &key)])
+        .await;
+    let (status, _, _) = Browser::new(&w).discord("/login/discord").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_discord_answer_belongs_to_the_browser_and_person_that_asked() {
+    let w = world().await;
+    let mut bob = Browser::sign_in(&w, 2, "bob").await;
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    let (_, there, _) = alice.get("/account/discord/link").await;
+    let (_, back, _) = alice.get(&there).await;
+    // somebody else opens the link
+    let (status, _, _) = bob.get(&back).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // another person signed in to this browser meanwhile
+    let session = bob.cookies["session"].clone();
+    alice.cookies.insert("session".into(), session);
+    let (status, _, _) = alice.get(&back).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(w.admin.discord_of(1).unwrap().is_none());
+    assert!(w.admin.discord_of(2).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn pictures_come_from_gravatar_through_us() {
+    let w = world().await;
+    let png = b"\x89PNG\r\n\x1a\npixels".to_vec();
+    let hash = |email: &str| email_hash(email).unwrap();
+    let have = [
+        (hash("alice@example.com"), png.clone()),
+        (hash("evil@example.com"), b"<svg onload=x>".to_vec()),
+    ];
+    w.hub.lock().unwrap().pictures = have.into();
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    let mut bob = Browser::sign_in(&w, 2, "bob").await;
+    let key = alice.key().await;
+    let (_, _, drawn) = alice.get("/people/alice/picture").await;
+    assert!(drawn.starts_with("<svg") && drawn.contains(">A</text>"));
+
+    for (email, expect) in [
+        ("nobody", StatusCode::BAD_REQUEST),
+        ("nobody@example.com", StatusCode::NOT_FOUND),
+        ("evil@example.com", StatusCode::BAD_GATEWAY),
+        ("Alice@Example.com ", StatusCode::SEE_OTHER),
+    ] {
+        let form = [("key", key.as_str()), ("email", email)];
+        assert_eq!(alice.post("/account/picture", &form).await.0, expect);
+    }
+    let (_, _, own) = alice.get("/people/alice/picture").await;
+    assert!(own.contains("pixels"));
+    // the address itself is nowhere
+    let (_, _, data) = alice.get("/account/export").await;
+    assert!(data.contains(&hash("alice@example.com")) && !data.contains("xample.com"));
+
+    // only people in the same project get it, and nobody signed out
+    let (_, _, seen) = bob.get("/people/alice/picture").await;
+    assert!(seen.starts_with("<svg"));
+    let project = w.admin.add_project("p", 1).unwrap();
+    for name in ["alice", "bob"] {
+        let user = w.admin.add_user(name, 1).unwrap();
+        w.admin.add_member(project, user).unwrap();
+    }
+    let (_, _, seen) = bob.get("/people/alice/picture").await;
+    assert!(seen.contains("pixels"));
+    let (status, _, _) = Browser::new(&w).get("/people/alice/picture").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    let form = [("key", key.as_str()), ("email", "")];
+    alice.post("/account/picture", &form).await;
+    let (_, _, gone) = alice.get("/people/alice/picture").await;
+    assert!(gone.starts_with("<svg"));
 }

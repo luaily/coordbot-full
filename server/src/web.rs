@@ -16,14 +16,19 @@ use sha2::{Digest, Sha256};
 use crate::accounts::{clean_code, User, SESSION_S};
 use crate::api::{now, ApiError, AppState};
 use crate::dashboard;
+use crate::discord::Discord;
 use crate::github::GitHub;
 use crate::limit::{caller, Kind};
+use crate::pictures::Gravatar;
 use crate::store::{hex, random_hex};
 
 /// Set when the server has a GitHub App. `url` is the address people open, without a final slash.
 #[derive(Clone)]
 pub struct SignIn {
     pub github: Arc<GitHub>,
+    /// The second way to sign in, if it is set up.
+    pub discord: Option<Arc<Discord>>,
+    pub gravatar: Arc<Gravatar>,
     pub url: String,
     /// GitHub accounts whose repositories may use this server. "*" allows all.
     pub owners: Vec<String>,
@@ -39,6 +44,10 @@ impl SignIn {
 
     fn callback(&self) -> String {
         format!("{}/callback", self.url)
+    }
+
+    fn discord_callback(&self) -> String {
+        format!("{}/callback/discord", self.url)
     }
 
     /// Browsers refuse `__Host-` cookies that other sites or subdomains try to set.
@@ -89,6 +98,10 @@ pub fn routes() -> Router<AppState> {
         .route("/roboto-mono.woff2", get(roboto_mono))
         .route("/login", get(login))
         .route("/callback", get(callback))
+        .route("/login/discord", get(login_discord))
+        .route("/account/discord/link", get(link_discord))
+        .route("/account/discord/unlink", post(unlink_discord))
+        .route("/callback/discord", get(discord_callback))
         .route("/logout", post(logout))
         .route("/connect", post(connect))
         .route("/connect/approve", post(approve))
@@ -517,6 +530,14 @@ fn public(state: &AppState, who: Option<&Signed>, of: Version, doc: Doc) -> Resp
         .replace("{install}", &esc(&install))
         .replace("{start}", start)
         .replace("{start_label}", label)
+        .replace(
+            "{discord}",
+            if who.is_none() && sign_in.is_some_and(|s| s.discord.is_some()) {
+                r#"<p class="small also">Linked your Discord before? <a href="/login/discord">Sign in with Discord</a></p>"#
+            } else {
+                ""
+            },
+        )
         .replace("{prompt}", &prompt_box(&prompt));
     frame(StatusCode::OK, who, Tab::None, of, title, &body)
 }
@@ -593,22 +614,135 @@ async fn callback(
             "GitHub didn't accept the sign-in any more. Try again.",
         ));
     };
+    let user = state
+        .db(move |s, _| Ok(s.sign_in(github_id, &name, now())?))
+        .await?;
+    signed_in(&state, sign_in, user, "login").await
+}
+
+/// Starts a session and drops the cookie that led here.
+async fn signed_in(state: &AppState, sign_in: &SignIn, user: i64, used: &str) -> Page {
     let token = random_hex();
     let t = token.clone();
     state
-        .db(move |s, _| {
-            let user = s.sign_in(github_id, &name, now())?;
-            Ok(s.start_session(user, &t, now())?)
-        })
+        .db(move |s, _| Ok(s.start_session(user, &t, now())?))
         .await?;
     let mut res = Redirect::to("/").into_response();
     for cookie in [
-        sign_in.set_cookie("login", "", 0),
+        sign_in.set_cookie(used, "", 0),
         sign_in.set_cookie("session", &token, SESSION_S),
     ] {
         res.headers_mut().append(header::SET_COOKIE, cookie);
     }
     Ok(res)
+}
+
+// ---------- Discord ----------
+
+/// `purpose` comes back in the cookie: "login", or the account that wants to link.
+fn to_discord(state: &AppState, headers: &HeaderMap, purpose: &str) -> Page {
+    let sign_in = sign_in_of(state)?;
+    let Some(discord) = &sign_in.discord else {
+        let text = "This server only has sign-in with GitHub.".to_string();
+        return Err(PageError(StatusCode::NOT_FOUND, "Discord is off", text));
+    };
+    if !state.limits.allow(Kind::Start, &caller(headers)) {
+        return Err(too_many());
+    }
+    let (secret, verifier) = (random_hex(), random_hex());
+    let to = discord.authorize_url(&sign_in.discord_callback(), &secret, &verifier);
+    let cookie = sign_in.set_cookie("discord", &format!("{secret}.{verifier}.{purpose}"), 600);
+    Ok(([(header::SET_COOKIE, cookie)], Redirect::to(&to)).into_response())
+}
+
+async fn login_discord(State(state): State<AppState>, headers: HeaderMap) -> Page {
+    to_discord(&state, &headers, "login")
+}
+
+/// A link and not a form: browsers don't let our forms lead to another site.
+async fn link_discord(
+    State(state): State<AppState>,
+    Viewer(me): Viewer,
+    headers: HeaderMap,
+) -> Page {
+    to_discord(&state, &headers, &me.user.id.to_string())
+}
+
+async fn unlink_discord(State(state): State<AppState>, me: Signed, Form(f): Form<KeyForm>) -> Page {
+    me.check(&f.key)?;
+    let user = me.user.id;
+    state.db(move |s, _| Ok(s.unlink_discord(user)?)).await?;
+    Ok(Redirect::to("/account").into_response())
+}
+
+async fn discord_callback(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<Callback>,
+) -> Page {
+    let sign_in = sign_in_of(&state)?;
+    if !state.limits.allow(Kind::Start, &caller(&headers)) {
+        return Err(too_many());
+    }
+    let sorry = |status: StatusCode, text: &str| {
+        PageError(status, "That didn't work with Discord", text.to_string())
+    };
+    let cookie = sign_in.read_cookie(&headers, "discord").unwrap_or_default();
+    let mut parts = cookie.splitn(3, '.');
+    let mut part = || parts.next().unwrap_or_default();
+    let (secret, verifier, purpose) = (part(), part(), part());
+    let discord = match &sign_in.discord {
+        Some(discord) if !secret.is_empty() && q.state.as_deref() == Some(secret) => discord,
+        _ => {
+            let text = "It took too long or was started in another browser. Try again.";
+            return Err(sorry(StatusCode::BAD_REQUEST, text));
+        }
+    };
+    let Some(code) = q.code else {
+        return Err(sorry(
+            StatusCode::BAD_REQUEST,
+            "It was cancelled on Discord.",
+        ));
+    };
+    let who = discord
+        .who(&code, verifier, &sign_in.discord_callback())
+        .await
+        .map_err(|why| {
+            tracing::warn!("Discord: {why}");
+            let text = "Discord didn't give a usable answer. Try again in a moment.";
+            sorry(StatusCode::BAD_GATEWAY, text)
+        })?;
+    let Some(who) = who else {
+        let text = "Discord didn't accept it any more. Try again.";
+        return Err(sorry(StatusCode::BAD_REQUEST, text));
+    };
+    if purpose == "login" {
+        let user = state
+            .db(move |s, _| Ok(s.sign_in_with_discord(&who)?))
+            .await?;
+        let Some(user) = user else {
+            let text = "No account here is linked to that Discord account. Sign in with GitHub \
+                        first, then link Discord on your account page.";
+            return Err(sorry(StatusCode::NOT_FOUND, text));
+        };
+        return signed_in(&state, sign_in, user, "discord").await;
+    }
+    // Linking: still the same person in this browser as when it started.
+    let me = Signed::find(&state, &headers).await?;
+    let Some(me) = me.filter(|me| me.user.id.to_string() == purpose) else {
+        let text = "You were signed out meanwhile. Sign in with GitHub and try again.";
+        return Err(sorry(StatusCode::UNAUTHORIZED, text));
+    };
+    let user = me.user.id;
+    let linked = state
+        .db(move |s, _| Ok(s.link_discord(user, &who, now())?))
+        .await?;
+    if !linked {
+        let text = "That Discord account is already linked to another account here.";
+        return Err(sorry(StatusCode::CONFLICT, text));
+    }
+    let gone = sign_in.set_cookie("discord", "", 0);
+    Ok(([(header::SET_COOKIE, gone)], Redirect::to("/account")).into_response())
 }
 
 #[derive(Deserialize)]

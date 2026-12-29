@@ -233,6 +233,17 @@ impl Store {
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let discord = self
+            .discord_of(user.id)?
+            .map(|d| json!({"id": d.id.to_string(), "name": d.name}));
+        let gravatar: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT email_hash FROM pictures WHERE user_id = ?1",
+                params![user.id],
+                |r| r.get(0),
+            )
+            .optional()?;
         let projects = self.projects_of(user.id)?;
         let mut locks = Vec::new();
         for project in &projects {
@@ -251,6 +262,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({
             "github_name": user.login, "github_id": user.github_id, "first_sign_in": created_at,
+            "discord": discord, "gravatar_email_hash": gravatar,
             "times_are": "seconds since 1970-01-01 UTC",
             "pcs": pcs, "projects": projects, "locks": locks, "messages": messages,
         }))

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::api::{check_text, now, publish, ApiError, AppState};
 use crate::limit::Kind;
 use crate::lobby::Presence;
+use crate::pictures::{email_hash, initial};
 use crate::store::{object, Actor, Event, Lock, Store};
 use crate::views::Message;
 use crate::web::{
@@ -34,6 +35,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/pcs", get(pcs))
         .route("/pcs/revoke", post(revoke))
         .route("/account", get(account))
+        .route("/account/picture", post(set_picture))
+        .route("/people/{login}/picture", get(picture))
         .route("/account/export", get(export))
         .route("/account/delete", post(delete))
 }
@@ -41,6 +44,21 @@ pub(crate) fn routes() -> Router<AppState> {
 fn show(me: &Signed, tab: Tab, title: &str, body: &str) -> Response {
     let body = format!(r#"<div class="wrap app">{body}</div>"#);
     page(StatusCode::OK, Some(me), tab, title, &body)
+}
+
+/// Somebody's profile picture. The name always stands next to it, so it needs no description.
+fn face(login: &str) -> String {
+    let mut name = String::new();
+    for b in login.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
+            name.push(char::from(b));
+        } else {
+            let _ = write!(name, "%{b:02X}");
+        }
+    }
+    format!(
+        r#"<img class="face" src="/people/{name}/picture" alt="" width="24" height="24" loading="lazy">"#
+    )
 }
 
 fn many(n: usize, one: &str) -> String {
@@ -269,8 +287,9 @@ fn locks_part(me: &Signed, project: i64, locks: &[Lock]) -> String {
         };
         let _ = write!(
             out,
-            r#"<li><div><code class="held">{}</code>{reason}<p class="small dim">{}, {} left</p></div>{release}</li>"#,
+            r#"<li><div><code class="held">{}</code>{reason}<p class="small dim">{}{}, {} left</p></div>{release}</li>"#,
             esc(&l.path),
+            face(&l.user),
             holder(&l.agent, &l.user),
             left(l.expires_at - now()),
         );
@@ -315,7 +334,8 @@ fn online_part(online: &[Presence]) -> String {
     for p in online {
         let _ = write!(
             out,
-            "<li><span>{} on {}</span></li>",
+            "<li>{}<span>{} on {}</span></li>",
+            face(&p.user),
             holder(&p.agent, &p.user),
             esc(&p.pc)
         );
@@ -378,10 +398,11 @@ fn mail_part(me: &Signed, project: i64, messages: &[Message]) -> String {
         };
         let _ = write!(
             out,
-            r#"<li><p>{} {asks} <span class="dim">{}</span></p><blockquote>{}</blockquote>{about}
+            r#"<li><p>{}{} {asks} <span class="dim">{}</span></p><blockquote>{}</blockquote>{about}
 <form method="post" action="/projects/{project}/answer">{}<input type="hidden" name="to" value="{id}">
 <label class="sr" for="m{id}">Your answer</label><textarea id="m{id}" name="text" maxlength="1000" placeholder="{}"{}></textarea>
 <div class="buttons">{decide}</div></form></li>"#,
+            face(&e.user),
             if e.agent.eq_ignore_ascii_case(&e.user) {
                 holder(&e.agent, &e.user)
             } else {
@@ -435,8 +456,9 @@ fn log_part(project: i64, events: &[Event]) -> String {
         let text = esc(field(e, "text"));
         let _ = write!(
             out,
-            r#"<li><time>{}</time><p><b>{}</b> {did} {files}{}{text}</p></li>"#,
+            r#"<li><time>{}</time><p>{}<b>{}</b> {did} {files}{}{text}</p></li>"#,
             ago(e.ts),
+            face(&e.user),
             esc(&e.agent),
             if text.is_empty() { "" } else { "\n" },
         );
@@ -606,19 +628,136 @@ async fn revoke(State(state): State<AppState>, me: Signed, Form(f): Form<RevokeF
 
 // ---------- account ----------
 
-async fn account(Viewer(me): Viewer) -> Response {
+async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
+    let user = me.user.id;
+    let (linked, has_picture) = state
+        .db(move |s, _| Ok((s.discord_of(user)?, s.has_picture(user)?)))
+        .await?;
     let login = esc(&me.user.login);
     let key = me.key_field();
+    let discord = match (&linked, sign_in_of(&state)?.discord.is_some()) {
+        (Some(d), _) => format!(
+            r#"<p>Linked to <b>{}</b>. You can sign in with GitHub or Discord.</p>
+<form method="post" action="/account/discord/unlink" class="buttons">{key}<button class="button dark">Unlink Discord</button></form>"#,
+            esc(&d.name)
+        ),
+        (None, true) => r#"<p>Link it to have a second way to sign in. It only tells us your Discord name and id. Which projects you can use still depends on GitHub.</p>
+<div class="buttons"><a class="button dark" href="/account/discord/link">Link Discord</a></div>"#
+            .into(),
+        (None, false) => "<p>This server only has sign-in with GitHub.</p>".into(),
+    };
+    let remove = if has_picture {
+        format!(
+            r#"<form method="post" action="/account/picture" class="buttons">{key}<input type="hidden" name="email" value=""><button class="button dark">Remove my picture</button></form>"#
+        )
+    } else {
+        String::new()
+    };
+    let face = face(&me.user.login);
     let body = format!(
-        r#"<div class="title"><h1>{login}</h1><form method="post" action="/logout">{key}<button class="button dark">Sign out</button></form></div>
-<div class="two"><section class="panel"><h2>Download your data</h2><p>Your PCs, locks and every message your agents or you wrote, as one JSON file.</p>
+        r#"<div class="title"><h1 class="who">{face}{login}</h1><form method="post" action="/logout">{key}<button class="button dark">Sign out</button></form></div>
+<div class="two"><section class="panel"><h2>Your picture</h2><p>Comes from <a href="https://gravatar.com/">Gravatar</a>. Type the email address you use there. We keep only a hash of it, and only people in your projects see the picture.</p>
+<form method="post" action="/account/picture" class="fields">{key}<div><label for="email">Gravatar email</label>
+<input id="email" name="email" type="email" required maxlength="254" autocomplete="email"></div>
+<div><button class="button">Use this picture</button></div></form>{remove}</section>
+<section class="panel"><h2>Discord</h2>{discord}</section>
+<section class="panel"><h2>Download your data</h2><p>Your PCs, locks and every message your agents or you wrote, as one JSON file.</p>
 <div class="buttons"><a class="button dark" href="/account/export" download>Download</a></div></section>
 <section class="panel"><h2>Delete your account</h2><p>Removes your PCs, locks and messages from this server at once. Projects stay for the others in them, with what they wrote. This can’t be undone.</p>
 <form method="post" action="/account/delete" class="fields">{key}<div><label for="name">Type {login} to confirm</label>
 <input id="name" name="name" required autocomplete="off" spellcheck="false" autocapitalize="off"></div>
 <div><button class="button dark">Delete my account</button></div></form></section></div>"#
     );
-    show(&me, Tab::Account, "Your account", &body)
+    Ok(show(&me, Tab::Account, "Your account", &body))
+}
+
+#[derive(Deserialize)]
+struct PictureForm {
+    key: String,
+    /// Empty: remove the picture.
+    email: String,
+}
+
+async fn set_picture(
+    State(state): State<AppState>,
+    me: Signed,
+    Form(f): Form<PictureForm>,
+) -> Page {
+    me.check(&f.key)?;
+    limited(&state, &me)?;
+    let user = me.user.id;
+    let done = || Ok(Redirect::to("/account").into_response());
+    if f.email.trim().is_empty() {
+        state.db(move |s, _| Ok(s.remove_picture(user)?)).await?;
+        return done();
+    }
+    let sorry = |status, text: &str| {
+        let title = "Your picture didn't change";
+        Ok(message(status, Some(&me), title, text))
+    };
+    let Some(hash) = email_hash(&f.email) else {
+        return sorry(StatusCode::BAD_REQUEST, "That isn't an email address.");
+    };
+    match sign_in_of(&state)?.gravatar.fetch(&hash).await {
+        Ok(Some(picture)) => {
+            state
+                .db(move |s, _| Ok(s.set_picture(user, &hash, &picture, now())?))
+                .await?;
+            done()
+        }
+        Ok(None) => sorry(
+            StatusCode::NOT_FOUND,
+            "Gravatar has no picture for that address, or one that isn't rated G.",
+        ),
+        Err(why) => {
+            tracing::warn!("Gravatar: {why}");
+            sorry(
+                StatusCode::BAD_GATEWAY,
+                "Gravatar didn't give a usable answer. Try again in a moment.",
+            )
+        }
+    }
+}
+
+async fn picture(
+    State(state): State<AppState>,
+    Viewer(me): Viewer,
+    Path(login): Path<String>,
+) -> Page {
+    let (viewer, name) = (me.user.id, login.clone());
+    let (found, look_again) = state
+        .db(move |s, _| Ok(s.picture_for(&name, viewer, now())?))
+        .await?;
+    if let Some((user, hash)) = look_again {
+        let (state, gravatar) = (state.clone(), sign_in_of(&state)?.gravatar.clone());
+        tokio::spawn(async move {
+            match gravatar.fetch(&hash).await {
+                Ok(new) => {
+                    let saved = state
+                        .db(move |s, _| Ok(s.refresh_picture(user, &hash, new.as_ref())?))
+                        .await;
+                    if let Err(e) = saved {
+                        tracing::warn!("saving a picture: {e}");
+                    }
+                }
+                Err(why) => tracing::warn!("Gravatar: {why}"), // keep the old one
+            }
+        });
+    }
+    let (kind, bytes) = match found {
+        Some(p) => (p.kind, p.bytes),
+        None => ("image/svg+xml", initial(&login)),
+    };
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "private, max-age=300"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        ),
+    ];
+    Ok((headers, bytes).into_response())
 }
 
 async fn export(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
