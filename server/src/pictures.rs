@@ -218,6 +218,9 @@ impl Store {
 
     /// Ignored if the picture is somewhere else meanwhile.
     pub fn save_face(&self, face: &Face, picture: Option<&Picture>) -> Result<()> {
+        if self.is_full()? {
+            return Ok(()); // anyone with a GitHub account can sign in; what's left is for locks
+        }
         self.conn.execute(
             "UPDATE faces SET image = ?4 WHERE user_id = ?1 AND source = ?2 AND ref = ?3",
             params![
@@ -396,6 +399,9 @@ impl Store {
         bot: &Bot,
         picture: &Picture,
     ) -> Result<()> {
+        if self.is_full()? {
+            return Ok(());
+        }
         self.conn.execute(
             "UPDATE agent_bots SET image = ?5
              WHERE user_id = ?1 AND agent = ?2 AND bot_id = ?3 AND avatar IS ?4",
@@ -457,6 +463,26 @@ mod tests {
         );
         for bad in ["", "alice", "@example.com", "a@b", "a b@example.com"] {
             assert_eq!(email_hash(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_full_database_takes_no_pictures() {
+        let picture = Picture {
+            kind: "image/png",
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        };
+        for (room, kept) in [(i64::MAX, true), (0, false)] {
+            let limits = crate::store::Limits {
+                database_bytes: room,
+                ..Default::default()
+            };
+            let mut s = Store::open(std::path::Path::new(":memory:"), limits).unwrap();
+            let user = s.sign_in(1, "alice", 1).unwrap();
+            let face = s.note_face(user, Source::Typed, Some("ab".into()), 1);
+            s.save_face(&face.unwrap().unwrap(), Some(&picture))
+                .unwrap();
+            assert_eq!(s.faces_of(user).unwrap(), [(Source::Typed, kept)]);
         }
     }
 

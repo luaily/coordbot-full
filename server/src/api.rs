@@ -24,7 +24,9 @@ use crate::pictures::{Bot, Source};
 use crate::store::{Actor, Event, LockOutcome, Pc, Store, StoreError};
 use crate::web::{self, SignIn};
 
-const MAX_BODY: usize = 512 * 1024; // 500 paths of 240 characters, with room for non-ASCII
+const MAX_BODY: usize = 32 * 1024;
+/// For requests with paths, after the PC's token was checked: 500 of 240 characters, also non-ASCII.
+const MAX_PATHS_BODY: usize = 512 * 1024;
 const MAX_TEXT_BYTES: usize = 4096;
 const MAX_NAME_CHARS: usize = 64;
 const MAX_FIELD_CHARS: usize = 100;
@@ -81,6 +83,7 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    let big = || DefaultBodyLimit::max(MAX_PATHS_BODY);
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/me", get(me))
@@ -89,11 +92,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agent", put(set_agent))
         .route("/v1/projects/join", post(join))
         .route("/v1/projects/{project}/state", get(project_state))
-        .route("/v1/projects/{project}/locks", post(lock))
-        .route("/v1/projects/{project}/locks/release", post(release))
+        .route("/v1/projects/{project}/locks", post(lock).layer(big()))
+        .route(
+            "/v1/projects/{project}/locks/release",
+            post(release).layer(big()),
+        )
         .route(
             "/v1/projects/{project}/events",
-            get(list_events).post(add_event),
+            get(list_events).post(add_event).layer(big()),
         )
         .route("/v1/projects/{project}/live", get(live))
         .merge(web::routes())

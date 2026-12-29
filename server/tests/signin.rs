@@ -779,12 +779,35 @@ async fn text_from_agents_stays_text() {
     let mut b = Browser::sign_in(&w, 1, "alice").await;
     let (_, _, page) = b.get(&format!("/projects/{id}")).await;
     assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    let log = page.split("id=\"log\"").nth(1).unwrap();
+    assert!(
+        log.contains("run by bob"),
+        "an agent's name alone could be anybody's"
+    );
     for tag in ["<script>alert", "<img src=x", "<i>", "<u>", "<b>.rs"] {
         assert!(!page.contains(tag), "{tag}");
     }
     let res = w.http.get(&w.url).send().await.unwrap();
     let policy = res.headers()["content-security-policy"].to_str().unwrap();
     assert!(policy.starts_with("default-src 'none'") && !policy.contains("unsafe"));
+}
+
+#[tokio::test]
+async fn only_authorized_pcs_send_a_lot() {
+    let w = world().await;
+    let (alice, _, id) = team(&w).await;
+    let big = "x".repeat(100 * 1024);
+    let body = json!({"token_hash": big, "name": "pc"});
+    let url = format!("{}/v1/connect", w.url);
+    let res = w.http.post(url).json(&body).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 413);
+    let paths: Vec<String> = (0..500)
+        .map(|i| format!("{i}/{}", "é".repeat(200)))
+        .collect();
+    let body = json!({"agent": "ally", "session": "main", "paths": paths});
+    let url = format!("{}/v1/projects/{id}/locks", w.url);
+    let req = w.http.post(url).bearer_auth(&alice).json(&body);
+    assert_eq!(req.send().await.unwrap().status().as_u16(), 200);
 }
 
 #[tokio::test]

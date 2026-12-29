@@ -110,9 +110,11 @@ impl Store {
         let sql = format!(
             "{EVENT_SELECT} WHERE e.project_id = ?1 AND e.type = 'contact' AND e.ts > ?3
                AND p.user_id <> ?2
-               AND NOT EXISTS (SELECT 1 FROM events a JOIN pcs ap ON ap.id = a.pc_id
-                 WHERE a.project_id = ?1 AND a.type = 'contact' AND a.id > e.id
-                   AND ap.user_id = ?2 AND json_extract(a.body, '$.reply_to') = e.id)
+               -- one list of answers, not a search per message: that froze the server for everyone
+               AND e.id NOT IN (SELECT json_extract(a.body, '$.reply_to')
+                 FROM events a JOIN pcs ap ON ap.id = a.pc_id
+                 WHERE a.project_id = ?1 AND a.type = 'contact' AND ap.user_id = ?2
+                   AND json_extract(a.body, '$.reply_to') IS NOT NULL)
              ORDER BY e.id DESC"
         );
         let mut st = self.conn.prepare_cached(&sql)?;

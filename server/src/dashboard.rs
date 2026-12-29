@@ -478,10 +478,15 @@ fn log_part(project: i64, events: &[Event]) -> String {
         let text = esc(field(e, "text"));
         let _ = write!(
             out,
-            r#"<li><time>{}</time><p>{}<b>{}</b> {did} {files}{}{text}</p></li>"#,
+            r#"<li><time>{}</time><p>{}{} {did} {files}{}{text}</p></li>"#,
             ago(e.ts),
             agent_face(&e.agent, &e.user),
-            esc(&e.agent),
+            // with the account's name: anybody can call their agent anything
+            if e.agent.eq_ignore_ascii_case(&e.user) {
+                holder(&e.agent, &e.user)
+            } else {
+                holder(&e.agent, &e.user) + ","
+            },
             if text.is_empty() { "" } else { "\n" },
         );
     }
