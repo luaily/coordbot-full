@@ -8,7 +8,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, State};
 use axum::http::{header, request::Parts, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -20,6 +20,7 @@ use crate::github::valid_repo;
 use crate::limit::{caller, Kind, Limiter};
 use crate::lobby::{Joined, Lobbies, Presence};
 use crate::paths;
+use crate::pictures::{Bot, Source};
 use crate::store::{Actor, Event, LockOutcome, Pc, Store, StoreError};
 use crate::web::{self, SignIn};
 
@@ -85,6 +86,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/me", get(me))
         .route("/v1/connect", post(connect))
         .route("/v1/connect/poll", post(connect_poll))
+        .route("/v1/agent", put(set_agent))
         .route("/v1/projects/join", post(join))
         .route("/v1/projects/{project}/state", get(project_state))
         .route("/v1/projects/{project}/locks", post(lock))
@@ -346,6 +348,63 @@ async fn connect_poll(State(state): State<AppState>, headers: HeaderMap) -> ApiR
         .db(move |s, _| Ok(s.pairing_status(&token, now())?))
         .await?;
     Ok(axum::Json(json!({"ok": true, "status": status})))
+}
+
+#[derive(Deserialize)]
+struct AgentRequest {
+    agent: String,
+    /// The agent's Discord bot. None: it has none (any more).
+    bot: Option<Bot>,
+}
+
+/// Name and picture of an agent's Discord bot. Nobody checks that the bot is really theirs, so
+/// pages always show it next to the account's name.
+async fn set_agent(
+    State(state): State<AppState>,
+    pc: Pc,
+    Json(req): Json<AgentRequest>,
+) -> ApiResult {
+    check_field("agent", &req.agent, MAX_NAME_CHARS)?;
+    let (user, agent) = (pc.user_id, req.agent);
+    let Some(bot) = req.bot else {
+        state
+            .db(move |s, _| Ok(s.remove_bot(user, &agent)?))
+            .await?;
+        return Ok(axum::Json(json!({"ok": true})));
+    };
+    check_field("name", &bot.name, MAX_NAME_CHARS)?;
+    if bot.id < 1 || bot.client_id < 1 {
+        return Err(ApiError::bad("the ids must be positive numbers"));
+    }
+    if bot.avatar.as_ref().is_some_and(|a| a.len() > 64) {
+        return Err(ApiError::bad("that isn't the name of a Discord picture"));
+    }
+    if !state.limits.allow(Kind::Join, &user.to_string()) {
+        return Err(too_many());
+    }
+    let (a, b) = (agent.clone(), bot.clone());
+    let fetch = state
+        .db(move |s, _| Ok(s.set_bot(user, &a, &b, now())?))
+        .await?
+        .map_err(|()| ApiError::bad("you have too many agents: remove one on the website"))?;
+    if let (Some(at), Some(sign_in)) = (fetch, &state.sign_in) {
+        let (state, pictures) = (state.clone(), sign_in.pictures.clone());
+        tokio::spawn(async move {
+            match pictures.fetch(Source::Discord, &at).await {
+                Ok(Some(picture)) => {
+                    let saved = state
+                        .db(move |s, _| Ok(s.save_bot_picture(user, &agent, &bot, &picture)?))
+                        .await;
+                    if let Err(e) = saved {
+                        tracing::warn!("saving a bot's picture: {e}");
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => tracing::warn!("a bot's picture: {why}"),
+            }
+        });
+    }
+    Ok(axum::Json(json!({"ok": true})))
 }
 
 #[derive(Deserialize)]

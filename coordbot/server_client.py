@@ -19,6 +19,7 @@ import aiohttp
 from . import ui
 from .config import Config
 from .db import Database
+from .discord_notes import DiscordNotes, bot_key
 from .locks import Lock
 from .problems import ConnectionProblem
 from .protocol import CONTACT_KINDS, CONTEXT_KINDS, DECISIONS, GIT_ACTIONS, MAX_BRANCH, MAX_NAME, TYPES, CoordEvent
@@ -119,6 +120,7 @@ class ServerSession:
         self.own_id = author_id(self.login.pc_id, self.login.session)
         self.who = {"agent": cfg.agent_name, "session": self.login.session}
         self.db.set_meta("own_id", str(self.own_id))
+        self.notes = DiscordNotes(cfg)
         self.present: list[dict[str, str]] = []  # who was online at the last sync
         self.problem: ServerProblem | None = None
         self.last_activity = time.monotonic()
@@ -201,6 +203,8 @@ class ServerSession:
             **self.who, "paths": files, "reason": _clean(reason, MAX_TEXT), "ttl_minutes": ttl})
         if status == 409:
             return [self._lock(lk) for lk in data["conflicts"]]
+        self.notes.add("lock", reason, files)
+        await self.notes.send()
         await self._refresh()
         return []
 
@@ -260,6 +264,7 @@ class ServerSession:
                         self.db.outbox_remove(first[0])
             finally:
                 self.db.drop_lease("outbox", owner)
+        await self.notes.send()
         return answers
 
     async def _send(self, row: int, kind: str, body: dict[str, Any], ts: float) -> dict[str, Any] | ServerProblem:
@@ -272,6 +277,10 @@ class ServerSession:
             body = {**body, "text": f"(sent late, written {int(age // 60)} min earlier) {body['text']}"}
         try:
             _, data = await self.api.call("POST", self.base + ("/events" if kind == "event" else "/locks/release"), body)
+            if age <= LATE_AFTER_S and kind == "release":
+                self.notes.add("release", body["reason"], data.get("released", []))
+            elif age <= LATE_AFTER_S and data.get("new", True):
+                self.notes.add(body["type"], body["text"], body["paths"], body["details"])
             return data
         except ServerProblem as exc:
             if exc.unreachable or exc.status in (401, 403, 404):
@@ -302,12 +311,24 @@ class ServerSession:
             self.problem = None
             self._tried.clear()
             self._task = asyncio.ensure_future(self._run())
+        self.notes.go_online(self._tell_bot)
         try:
             await asyncio.wait_for(self._tried.wait(), timeout)
         except asyncio.TimeoutError:
             raise self.api.unreachable("timed out") from None
         if self.problem is not None:
             raise self.problem
+
+    async def _tell_bot(self, bot: dict[str, Any]) -> None:
+        """The website shows the agent with its bot's name and picture. Only sent when they changed."""
+        key = bot_key(self.cfg.agent_name, bot)
+        if self.db.get_meta("bot_on_server") == key:
+            return
+        try:
+            await self.api.call("PUT", "/v1/agent", {"agent": self.cfg.agent_name, "bot": bot})
+            self.db.set_meta("bot_on_server", key)
+        except ServerProblem:
+            pass  # next time
 
     async def _run(self) -> None:
         delay = 1.0
@@ -378,6 +399,7 @@ class ServerSession:
 
     async def stop(self) -> None:
         self.db.set_meta("gateway_heartbeat", "0")
+        await self.notes.stop()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

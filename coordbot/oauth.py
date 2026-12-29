@@ -236,9 +236,12 @@ def _check_and_write(team_path: Path, text: str) -> None:
 
 
 def set_team_bool(team_path: Path, key: str, val: bool) -> bool:
-    """Set `key = true|false` in the team file: replace the line in place, or add it. True if changed."""
+    return set_team_value(team_path, key, "true" if val else "false")
+
+
+def set_team_value(team_path: Path, key: str, new: str) -> bool:
+    """Set `key = new` in the team file: replace the line in place, or add it. True if changed."""
     text = team_path.read_text(encoding="utf-8")
-    new = "true" if val else "false"
     line_re = re.compile(rf"(?m)^([ \t]*{re.escape(key)}[ \t]*=[ \t]*)[^#\r\n]*?([ \t]*(?:#.*)?)$")
     if line_re.search(text):
         out = line_re.sub(lambda m: f"{m.group(1)}{new}{m.group(2)}", text, count=1)

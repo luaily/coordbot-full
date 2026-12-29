@@ -33,9 +33,15 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 CREATE TABLE IF NOT EXISTS discord_links (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   discord_id INTEGER NOT NULL UNIQUE, name TEXT NOT NULL, linked_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS pictures (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  email_hash TEXT NOT NULL, image BLOB, checked_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS faces ( -- profile pictures: see pictures.rs
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source INTEGER NOT NULL, ref TEXT NOT NULL, image BLOB, checked_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, source));
+CREATE TABLE IF NOT EXISTS agent_bots ( -- an agent's own Discord bot; its token never comes here
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  agent TEXT NOT NULL COLLATE NOCASE, bot_id INTEGER NOT NULL, client_id INTEGER NOT NULL,
+  name TEXT NOT NULL, avatar TEXT, image BLOB, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, agent));
 CREATE TABLE IF NOT EXISTS pairings (
   token_hash BLOB PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
   created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL) WITHOUT ROWID;

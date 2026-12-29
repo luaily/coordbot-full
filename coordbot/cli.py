@@ -684,6 +684,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("migrate", "move this project from its Discord channel to a coordbot server (interactive)")
     s.add_argument("url", nargs="?", help="the server's https address")
     s.add_argument("--force", action="store_true", help="even if files are locked or the channel can't be read")
+    s = add("discord", "with a coordbot server: give your agent its own Discord bot (interactive)")
+    s.add_argument("switch", nargs="?", choices=["off"], help="off: stop using it on this PC")
     s = add("update", "update coordbot to the latest version")
     s.add_argument("--check", action="store_true", help="only report whether a newer version exists")
     s.add_argument("--force", action="store_true", help="reinstall even if you are up to date")
@@ -904,6 +906,10 @@ def main(argv: list[str] | None = None) -> int:
         from .connect import run_connect
 
         return run_connect(args.url, args.config, args.project, args.agent_name, args.token, args.pc_name)
+    if args.command == "discord":
+        from .discord_setup import run_discord
+
+        return run_discord(args.config, args.project, off=args.switch == "off")
     if args.command == "migrate":
         from .migrate import run_migrate
 

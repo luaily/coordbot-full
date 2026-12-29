@@ -28,7 +28,7 @@ NEWS = ("This project is moving to coordbot full, so locks in this channel stop 
         "coordbot connect")
 
 
-def moved_team_text(text: str, url: str, project: int, today: str) -> str:
+def moved_team_text(text: str, url: str, project: int, today: str, keep_channel: bool = False) -> str:
     """team.toml with the server in place of the channel. Everything else stays."""
     channel = re.compile(r"(?m)^channel_id[ \t]*=[ \t]*(\d+).*$")
     found = channel.search(text)
@@ -36,6 +36,8 @@ def moved_team_text(text: str, url: str, project: int, today: str) -> str:
         raise Stop("I couldn't find the channel_id line in team.toml. Nothing was changed.")
     text = channel.sub(
         f'server = "{url}"\nserver_project = {project}\n'
+        + (f"# the agents' bots post short descriptions here\ndiscord_channel = {found.group(1)}\n"
+           if keep_channel else "") +
         f"# Moved from Discord on {today}. If your coordbot asks for a channel_id here, it is the old one: run\n"
         f"# uv tool install --force git+{INSTALL}\n"
         f"# and then: coordbot connect\n# channel_id was {found.group(1)}", text, count=1)
@@ -55,6 +57,25 @@ async def _tell_channel(cfg: Config, db: Database) -> None:
 
     args = ["contact", "all", NEWS, "--kind", "info", "--channel", "--user-approved"]
     await cli.execute(cfg, db, cli.build_parser().parse_args(args), capture=True)
+
+
+async def _bring_bot(url: str, token: str, cfg: Config, config: Path) -> bool:
+    """The agent keeps its bot's name and picture. True: it also keeps writing to the channel."""
+    from .discord_setup import bot_details, tell_server
+    from .jumpstart import JumpstartProblem, confirm, write_settings
+
+    try:
+        bot = bot_details(cfg.bot_token)
+        await tell_server(url, token, cfg.agent_name, bot)
+    except (JumpstartProblem, ServerProblem) as exc:
+        print(ui.warn(f"Your bot's details didn't come along: {exc}\nRun `coordbot discord` later."))
+        return False
+    print(ui.ok(f"Brought over your bot {ui.value(bot['name'])}: name, picture and client ID {bot['client_id']}. "
+                "Its token stays on this PC."))
+    keep = confirm("Should the agents still post short descriptions in the Discord channel? File names and messages "
+                   "stay on the server.")
+    write_settings(config, discord=True)
+    return keep
 
 
 def _today() -> str:
@@ -93,7 +114,8 @@ async def _migrate(url: str, config: Path, project: Path | None, team: Team, for
         print(ui.header(f"Move {repo} to {url}"))
         print("  1. Connect this PC to the server and set up the project there.\n"
               f"  2. Change {team.path}: the server takes the channel's place.\n"
-              "  3. Tell the agents in the Discord channel, if you want.\n"
+              "  3. Bring over your bot's name, picture and client ID.\n"
+              "  4. Tell the agents in the Discord channel, if you want.\n"
               "Nothing is committed. Old messages stay in Discord.")
         if held:
             print(ui.warn("Still locked in the channel: " + ", ".join(held)))
@@ -112,7 +134,8 @@ async def _migrate(url: str, config: Path, project: Path | None, team: Team, for
                        "The project still uses Discord. Fix this, then run it again.") from None
         number = int(joined["id"])
 
-        text = moved_team_text(team.path.read_text(encoding="utf-8"), url, number, _today())
+        keep = await _bring_bot(url, token, cfg, config) if cfg is not None else False
+        text = moved_team_text(team.path.read_text(encoding="utf-8"), url, number, _today(), keep)
         after = tomllib.loads(text)
         if (after.get("server"), after.get("server_project"), after.get("channel_id")) != (url, number, None):
             raise Stop("team.toml has an unusual layout, so I left it alone. The guide shows the lines to change.")

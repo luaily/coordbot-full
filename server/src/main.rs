@@ -32,7 +32,7 @@ use coordbot_server::api::{router, AppState};
 use coordbot_server::backup::{backup, KEEP};
 use coordbot_server::discord::Discord;
 use coordbot_server::github::{GitHub, Settings};
-use coordbot_server::pictures::Gravatar;
+use coordbot_server::pictures::Pictures;
 use coordbot_server::store::{new_token, Limits, Store};
 use coordbot_server::web::SignIn;
 
@@ -179,11 +179,14 @@ fn sign_in() -> Result<Option<SignIn>, Error> {
         }
         Err(_) => None,
     };
-    let gravatar = Gravatar::new(address("COORDBOT_GRAVATAR_WEB", "https://gravatar.com"))?;
+    let pictures = Pictures::new(
+        address("COORDBOT_GRAVATAR_WEB", "https://gravatar.com"),
+        address("COORDBOT_DISCORD_CDN", "https://cdn.discordapp.com"),
+    )?;
     Ok(Some(SignIn {
         github: Arc::new(GitHub::new(settings)?),
         discord,
-        gravatar: Arc::new(gravatar),
+        pictures: Arc::new(pictures),
         url,
         owners: need("COORDBOT_REPO_OWNERS")?
             .split(',')

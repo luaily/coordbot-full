@@ -62,6 +62,7 @@ class Config:
     autostart: bool = True  # CLI commands start a background bot when none is online
 
     server: "ServerLogin | None" = None  # set: this project uses a coordbot server, not Discord
+    discord: "DiscordLogin | None" = None  # with a server: where our bot posts short descriptions
 
     @property
     def members(self) -> tuple["Member", ...]:
@@ -87,6 +88,14 @@ class ServerLogin:
     pc_id: int
     token: str = field(repr=False)
     session: str = "main"  # agents with different COORDBOT_SESSION values hold separate locks
+
+
+@dataclass(frozen=True)
+class DiscordLogin:
+    """The agent's own bot, and the channel it writes to. The token never leaves this PC except to Discord."""
+
+    channel: int
+    token: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -116,6 +125,7 @@ class Team:
     haiku_preflight: bool | None = None
     server: str = ""
     server_project: int = 0
+    discord_channel: int = 0  # with a server: a channel for short descriptions (0 = none)
 
     @property
     def root(self) -> Path:
@@ -183,6 +193,9 @@ def parse_team(data: dict[str, Any], path: Path) -> Team:
     if channel_id is None:
         errors.append("channel_id must be the coordination channel's id number")
         channel_id = 0
+    notes_channel = _as_id(data.get("discord_channel"))
+    if "discord_channel" in data and notes_channel is None:
+        errors.append("discord_channel must be a Discord channel's id number")
     users = _id_list(data, "trusted_user_ids", errors)
     hooks = _id_list(data, "trusted_webhook_ids", errors)
     project = data.get("project", path.parent.parent.name)
@@ -212,7 +225,8 @@ def parse_team(data: dict[str, Any], path: Path) -> Team:
     if errors:
         raise ConfigError(f"Problems in the team file {path}:\n" + "\n".join(f"  - {e}" for e in errors))
     return Team(path, project.strip(), channel_id, users, hooks, required, install, ttl, members,
-                haiku["haiku_defense"], haiku["haiku_preflight"], server, server_project)
+                haiku["haiku_defense"], haiku["haiku_preflight"], server, server_project,
+                notes_channel or 0)
 
 
 def server_url(raw: Any) -> str:
@@ -350,6 +364,11 @@ def _status_list(data: dict[str, Any], errors: list[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def has_bot_token(data: dict[str, Any]) -> bool:
+    token = data.get("bot_token")
+    return isinstance(token, str) and token.strip() not in ("", PLACEHOLDER_TOKEN)
+
+
 def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = None) -> Config:
     errors: list[str] = []
     data = dict(data)
@@ -375,9 +394,15 @@ def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = No
             data["db_path"] = str(HOME_DIR / f"{team.project}-{team.channel_id}.db")
     on_server = team is not None and bool(team.server)
 
+    wanted = data.get("discord", False)
+    if not isinstance(wanted, bool):
+        errors.append("discord must be true or false (run `coordbot discord` to set it)")
     token = data.get("bot_token")
+    discord = None
+    if on_server and team is not None and team.discord_channel and wanted is True and has_bot_token(data):
+        discord = DiscordLogin(team.discord_channel, str(token).strip())
     if on_server:
-        token = ""  # Discord isn't used
+        token = ""  # Discord decides nothing here
     elif not isinstance(token, str) or not token.strip():
         errors.append("bot_token is missing: paste your bot's token between the quotes (see README step 5)")
         token = ""
@@ -455,7 +480,7 @@ def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = No
             f"Problems in {config_path}:\n" + "\n".join(f"  - {e}" for e in errors)
         )
     return Config(token, channel_id, agent, users, hooks, db_path, ttl, config_path, statuses, minutes,
-                  idle, team, port, secret.strip(), away, autostart, server)
+                  idle, team, port, secret.strip(), away, autostart, server, discord)
 
 
 def load_config(path: Path | None = None, project: Path | None = None) -> Config:

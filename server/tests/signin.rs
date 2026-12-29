@@ -16,7 +16,7 @@ use coordbot_server::access::keep_checking;
 use coordbot_server::api::{router, AppState};
 use coordbot_server::discord::Discord;
 use coordbot_server::github::{GitHub, Settings};
-use coordbot_server::pictures::{email_hash, Gravatar};
+use coordbot_server::pictures::{email_hash, Pictures};
 use coordbot_server::store::{new_token, Limits, Store};
 use coordbot_server::web::SignIn;
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
@@ -40,7 +40,10 @@ struct Hub {
     calls: usize,
     /// who is signed in at Discord in the browser: (id, name)
     discord: (&'static str, &'static str),
-    /// email hash -> what Gravatar has
+    /// what GitHub knows of the address: the public one, and all of them if we may ask
+    email: Option<&'static str>,
+    emails: Option<Value>,
+    /// email hash (Gravatar) or "id/avatar.png" (Discord) -> picture
     pictures: HashMap<String, Vec<u8>>,
 }
 
@@ -94,7 +97,15 @@ async fn user(State(hub): State<Shared>, h: HeaderMap) -> Response {
     if bearer(&h) != "ghu_x" {
         return no(Code::UNAUTHORIZED);
     }
-    Json(json!({"id": hub.browser.0, "login": hub.browser.1})).into_response()
+    Json(json!({"id": hub.browser.0, "login": hub.browser.1, "email": hub.email})).into_response()
+}
+
+async fn emails(State(hub): State<Shared>, h: HeaderMap) -> Response {
+    let hub = hub.lock().unwrap();
+    match &hub.emails {
+        Some(all) if bearer(&h) == "ghu_x" => Json(all.clone()).into_response(),
+        _ => no(Code::FORBIDDEN),
+    }
 }
 
 async fn user_by_id(State(hub): State<Shared>, Path(id): Path<i64>) -> Response {
@@ -196,11 +207,21 @@ async fn discord_me(State(hub): State<Shared>, h: HeaderMap) -> Response {
         return no(Code::UNAUTHORIZED);
     }
     let (id, name) = hub.lock().unwrap().discord;
-    Json(json!({"id": id, "username": name})).into_response()
+    Json(json!({"id": id, "username": name, "avatar": "a_1f"})).into_response()
 }
 
 async fn gravatar(State(hub): State<Shared>, Path(hash): Path<String>) -> Response {
     match hub.lock().unwrap().pictures.get(&hash) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => no(Code::NOT_FOUND),
+    }
+}
+
+async fn discord_picture(
+    State(hub): State<Shared>,
+    Path((id, file)): Path<(String, String)>,
+) -> Response {
+    match hub.lock().unwrap().pictures.get(&format!("{id}/{file}")) {
         Some(bytes) => bytes.clone().into_response(),
         None => no(Code::NOT_FOUND),
     }
@@ -258,6 +279,8 @@ async fn world_for(owner: &str) -> World {
         challenge: String::new(),
         calls: 0,
         discord: ("900719925474099312", "ali<b>ce"),
+        email: None,
+        emails: None,
         pictures: HashMap::new(),
     }));
     let fake = serve(
@@ -265,6 +288,7 @@ async fn world_for(owner: &str) -> World {
             .route("/login/oauth/authorize", get(authorize))
             .route("/login/oauth/access_token", post(token))
             .route("/user", get(user))
+            .route("/user/emails", get(emails))
             .route("/user/{id}", get(user_by_id))
             .route("/repos/{owner}/{name}/installation", get(installation))
             .route("/repos/{owner}/{name}", get(repo))
@@ -277,6 +301,7 @@ async fn world_for(owner: &str) -> World {
             .route("/api/v10/oauth2/token", post(discord_token))
             .route("/api/v10/users/@me", get(discord_me))
             .route("/avatar/{hash}", get(gravatar))
+            .route("/avatars/{id}/{file}", get(discord_picture))
             .with_state(hub.clone()),
     )
     .await;
@@ -302,7 +327,7 @@ async fn world_for(owner: &str) -> World {
         discord: Some(Arc::new(
             Discord::new("77".into(), "d1scord".into(), fake.clone()).unwrap(),
         )),
-        gravatar: Arc::new(Gravatar::new(fake).unwrap()),
+        pictures: Arc::new(Pictures::new(fake.clone(), fake).unwrap()),
         url: url.clone(),
         owners: vec![owner.into()],
     });
@@ -1014,8 +1039,147 @@ async fn pictures_come_from_gravatar_through_us() {
     let (status, _, _) = Browser::new(&w).get("/people/alice/picture").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
-    let form = [("key", key.as_str()), ("email", "")];
+    let form = [("key", key.as_str()), ("show", "initial")];
     alice.post("/account/picture", &form).await;
     let (_, _, gone) = alice.get("/people/alice/picture").await;
     assert!(gone.starts_with("<svg"));
+}
+
+fn png(text: &str) -> Vec<u8> {
+    [b"\x89PNG\r\n\x1a\n", text.as_bytes()].concat()
+}
+
+impl Browser<'_> {
+    /// Pictures are fetched after the answer, so this waits a moment for the right one.
+    async fn sees(&mut self, path: &str, text: &str) {
+        let mut last = String::new();
+        for _ in 0..100 {
+            last = self.get(path).await.2;
+            if last.contains(text) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{path} never showed {text}: {last}");
+    }
+}
+
+#[tokio::test]
+async fn a_picture_comes_from_github_then_discord() {
+    let w = world().await;
+    let hash = |email: &str| email_hash(email).unwrap();
+    let path = "/people/alice/picture";
+    {
+        let mut hub = w.hub.lock().unwrap();
+        hub.pictures = [
+            (hash("main@example.com"), png("main")),
+            (hash("public@example.com"), png("public")),
+            (hash("typed@example.com"), png("typed")),
+            ("900719925474099312/a_1f.png".into(), png("discord")),
+        ]
+        .into();
+    }
+    // GitHub tells no address: the initial, then Discord
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    alice.sees(path, ">A</text>").await;
+    alice.discord("/account/discord/link").await;
+    alice.sees(path, "discord").await;
+
+    // the main address, if we may ask for it. An unconfirmed one is not theirs yet.
+    let list = |verified| {
+        json!([{"email": "other@example.com", "primary": false, "verified": true},
+               {"email": "main@example.com", "primary": true, "verified": verified}])
+    };
+    w.hub.lock().unwrap().emails = Some(list(false));
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    alice.sees(path, "discord").await;
+    w.hub.lock().unwrap().emails = Some(list(true));
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    alice.sees(path, "main").await;
+    w.hub.lock().unwrap().email = Some("public@example.com");
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    alice.sees(path, "public").await;
+
+    // what she chooses wins, and signing in again doesn't undo it
+    let key = alice.key().await;
+    let form = [("key", key.as_str()), ("email", "typed@example.com")];
+    alice.post("/account/picture", &form).await;
+    alice.sees(path, "typed").await;
+    let form = [("key", key.as_str()), ("show", "initial")];
+    alice.post("/account/picture", &form).await;
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    alice.discord("/account/discord/link").await;
+    alice.sees(path, ">A</text>").await;
+    let key = alice.key().await;
+    let form = [("key", key.as_str()), ("show", "automatic")];
+    alice.post("/account/picture", &form).await;
+    alice.sees(path, "public").await;
+
+    // unlinked: nothing of Discord stays
+    alice
+        .post("/account/discord/unlink", &[("key", &key)])
+        .await;
+    let (_, _, data) = alice.get("/account/export").await;
+    assert!(!data.contains("a_1f") && !data.contains("example.com"));
+}
+
+#[tokio::test]
+async fn agents_have_the_picture_of_their_bot() {
+    let w = world().await;
+    let (alice_pc, bob_pc, project) = team(&w).await;
+    let put = |token: &str, body: Value| {
+        let req = w.http.put(format!("{}/v1/agent", w.url)).bearer_auth(token);
+        async move { req.json(&body).send().await.unwrap().status() }
+    };
+    w.hub.lock().unwrap().pictures = [
+        ("555/aa.png".to_string(), png("first")),
+        ("555/bb.png".to_string(), png("second")),
+    ]
+    .into();
+    let bot = |avatar: Option<&str>| {
+        json!({"agent": "ally", "bot": {"id": 555, "client_id": 556, "name": "Ally <Bot>",
+                                         "avatar": avatar}})
+    };
+    let path = "/people/alice/agents/ally/picture";
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    let mut bob = Browser::sign_in(&w, 2, "bob").await;
+    let mut mallory = Browser::sign_in(&w, 3, "mallory").await;
+    bob.sees(path, ">A</text>").await; // no bot: the person's
+    assert_eq!(put(&alice_pc, bot(Some("aa"))).await, StatusCode::OK);
+    bob.sees(path, "first").await;
+    assert_eq!(put(&alice_pc, bot(Some("bb"))).await, StatusCode::OK);
+    bob.sees(path, "second").await;
+    mallory.sees(path, "<svg").await;
+
+    take(&w, &alice_pc, project, "ally", "src", "x").await;
+    let (_, _, page) = bob.get(&format!("/projects/{project}")).await;
+    assert!(page.contains(path));
+    let (_, _, page) = alice.get("/account").await;
+    assert!(page.contains("Ally &lt;Bot&gt;") && page.contains("556"));
+    let (_, _, data) = alice.get("/account/export").await;
+    assert!(data.contains("Ally <Bot>"));
+
+    // an address can't be smuggled in, and what makes no sense is refused
+    assert_eq!(put(&alice_pc, bot(Some("../x"))).await, StatusCode::OK);
+    alice.sees(path, "<svg").await;
+    for (key, bad) in [
+        ("id", json!(0)),
+        ("name", json!("a\nb")),
+        ("name", json!("")),
+    ] {
+        let mut body = bot(None);
+        body["bot"][key] = bad;
+        assert_eq!(put(&alice_pc, body).await, StatusCode::BAD_REQUEST);
+    }
+
+    // everyone changes only their own
+    assert_eq!(put(&alice_pc, bot(Some("aa"))).await, StatusCode::OK);
+    let gone = json!({"agent": "ally", "bot": null});
+    assert_eq!(put(&bob_pc, gone.clone()).await, StatusCode::OK);
+    let key = bob.key().await;
+    let form = [("key", key.as_str()), ("agent", "ally")];
+    bob.post("/account/agent/remove", &form).await;
+    alice.sees(path, "first").await;
+    assert_eq!(put(&alice_pc, gone).await, StatusCode::OK);
+    alice.sees(path, "<svg").await;
 }

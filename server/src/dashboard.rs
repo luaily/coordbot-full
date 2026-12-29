@@ -15,11 +15,12 @@ use serde_json::{json, Value};
 use crate::api::{check_text, now, publish, ApiError, AppState};
 use crate::limit::Kind;
 use crate::lobby::Presence;
-use crate::pictures::{email_hash, initial};
+use crate::pictures::{email_hash, initial, Face, Picture, Source};
 use crate::store::{object, Actor, Event, Lock, Store};
 use crate::views::Message;
 use crate::web::{
-    ago, esc, message, page, sign_in_of, span, too_many, Page, PageError, Signed, Tab, Viewer,
+    ago, esc, look_up, message, page, sign_in_of, span, too_many, Page, PageError, Signed, Tab,
+    Viewer,
 };
 
 const EVENTS_SHOWN: i64 = 40;
@@ -36,7 +37,9 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/pcs/revoke", post(revoke))
         .route("/account", get(account))
         .route("/account/picture", post(set_picture))
+        .route("/account/agent/remove", post(remove_agent))
         .route("/people/{login}/picture", get(picture))
+        .route("/people/{login}/agents/{agent}/picture", get(agent_picture))
         .route("/account/export", get(export))
         .route("/account/delete", post(delete))
 }
@@ -46,19 +49,37 @@ fn show(me: &Signed, tab: Tab, title: &str, body: &str) -> Response {
     page(StatusCode::OK, Some(me), tab, title, &body)
 }
 
-/// Somebody's profile picture. The name always stands next to it, so it needs no description.
-fn face(login: &str) -> String {
-    let mut name = String::new();
-    for b in login.bytes() {
+fn in_url(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
-            name.push(char::from(b));
+            out.push(char::from(b));
         } else {
-            let _ = write!(name, "%{b:02X}");
+            let _ = write!(out, "%{b:02X}");
         }
     }
-    format!(
-        r#"<img class="face" src="/people/{name}/picture" alt="" width="24" height="24" loading="lazy">"#
-    )
+    out
+}
+
+/// The name always stands next to a picture, so it needs no description.
+fn img(src: &str) -> String {
+    format!(r#"<img class="face" src="{src}" alt="" width="24" height="24" loading="lazy">"#)
+}
+
+fn face(login: &str) -> String {
+    img(&format!("/people/{}/picture", in_url(login)))
+}
+
+/// The picture of the agent's Discord bot, or its person's.
+fn agent_face(agent: &str, login: &str) -> String {
+    if agent.eq_ignore_ascii_case(login) {
+        return face(login); // written on the website
+    }
+    img(&format!(
+        "/people/{}/agents/{}/picture",
+        in_url(login),
+        in_url(agent)
+    ))
 }
 
 fn many(n: usize, one: &str) -> String {
@@ -289,7 +310,7 @@ fn locks_part(me: &Signed, project: i64, locks: &[Lock]) -> String {
             out,
             r#"<li><div><code class="held">{}</code>{reason}<p class="small dim">{}{}, {} left</p></div>{release}</li>"#,
             esc(&l.path),
-            face(&l.user),
+            agent_face(&l.agent, &l.user),
             holder(&l.agent, &l.user),
             left(l.expires_at - now()),
         );
@@ -335,7 +356,7 @@ fn online_part(online: &[Presence]) -> String {
         let _ = write!(
             out,
             "<li>{}<span>{} on {}</span></li>",
-            face(&p.user),
+            agent_face(&p.agent, &p.user),
             holder(&p.agent, &p.user),
             esc(&p.pc)
         );
@@ -402,7 +423,7 @@ fn mail_part(me: &Signed, project: i64, messages: &[Message]) -> String {
 <form method="post" action="/projects/{project}/answer">{}<input type="hidden" name="to" value="{id}">
 <label class="sr" for="m{id}">Your answer</label><textarea id="m{id}" name="text" maxlength="1000" placeholder="{}"{}></textarea>
 <div class="buttons">{decide}</div></form></li>"#,
-            face(&e.user),
+            agent_face(&e.agent, &e.user),
             if e.agent.eq_ignore_ascii_case(&e.user) {
                 holder(&e.agent, &e.user)
             } else {
@@ -458,7 +479,7 @@ fn log_part(project: i64, events: &[Event]) -> String {
             out,
             r#"<li><time>{}</time><p>{}<b>{}</b> {did} {files}{}{text}</p></li>"#,
             ago(e.ts),
-            face(&e.user),
+            agent_face(&e.agent, &e.user),
             esc(&e.agent),
             if text.is_empty() { "" } else { "\n" },
         );
@@ -630,8 +651,8 @@ async fn revoke(State(state): State<AppState>, me: Signed, Form(f): Form<RevokeF
 
 async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
     let user = me.user.id;
-    let (linked, has_picture) = state
-        .db(move |s, _| Ok((s.discord_of(user)?, s.has_picture(user)?)))
+    let (linked, chosen, bots) = state
+        .db(move |s, _| Ok((s.discord_of(user)?, s.chosen_face(user)?, s.bots_of(user)?)))
         .await?;
     let login = esc(&me.user.login);
     let key = me.key_field();
@@ -641,26 +662,52 @@ async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
 <form method="post" action="/account/discord/unlink" class="buttons">{key}<button class="button dark">Unlink Discord</button></form>"#,
             esc(&d.name)
         ),
-        (None, true) => r#"<p>Link it to have a second way to sign in. It only tells us your Discord name and id. Which projects you can use still depends on GitHub.</p>
+        (None, true) => r#"<p>Link it to have a second way to sign in. It only tells us your Discord name, id and picture. Which projects you can use still depends on GitHub.</p>
 <div class="buttons"><a class="button dark" href="/account/discord/link">Link Discord</a></div>"#
             .into(),
         (None, false) => "<p>This server only has sign-in with GitHub.</p>".into(),
     };
-    let remove = if has_picture {
+    let choice = |value: &str, label: &str| {
         format!(
-            r#"<form method="post" action="/account/picture" class="buttons">{key}<input type="hidden" name="email" value=""><button class="button dark">Remove my picture</button></form>"#
+            r#"<form method="post" action="/account/picture">{key}<input type="hidden" name="show" value="{value}"><button class="button dark">{label}</button></form>"#
         )
+    };
+    let choices = match chosen.as_deref() {
+        None => choice("initial", "Show my initial"),
+        Some("") => choice("automatic", "Show my picture"),
+        Some(_) => {
+            choice("automatic", "Forget this address") + &choice("initial", "Show my initial")
+        }
+    };
+    let mut agents = String::new();
+    for (agent, bot) in &bots {
+        let _ = write!(
+            agents,
+            r#"<li><div><h3>{}{name}</h3><p class="small dim">Bot {}, client ID {}</p></div>
+<form method="post" action="/account/agent/remove">{key}<input type="hidden" name="agent" value="{name}">
+<button class="button dark" aria-label="Remove {name}">Remove</button></form></li>"#,
+            agent_face(agent, &me.user.login),
+            esc(&bot.name),
+            bot.client_id,
+            name = esc(agent),
+        );
+    }
+    let agents = if bots.is_empty() {
+        r#"<p>Your agents can have their own Discord bot, with its name and picture. Run <code>coordbot discord</code> in your project folder: it takes you through it step by step. The bot’s token stays on your PC.</p>"#.to_string()
     } else {
-        String::new()
+        format!(
+            r#"<ul class="rows">{agents}</ul><p class="small dim">We only have their name, picture and IDs. The tokens are on your PCs.</p>"#
+        )
     };
     let face = face(&me.user.login);
     let body = format!(
         r#"<div class="title"><h1 class="who">{face}{login}</h1><form method="post" action="/logout">{key}<button class="button dark">Sign out</button></form></div>
-<div class="two"><section class="panel"><h2>Your picture</h2><p>Comes from <a href="https://gravatar.com/">Gravatar</a>. Type the email address you use there. We keep only a hash of it, and only people in your projects see the picture.</p>
+<div class="two"><section class="panel"><h2>Your picture</h2><p>We use the <a href="https://gravatar.com/">Gravatar</a> of your GitHub email, or else your Discord picture. You can type another Gravatar email here. We keep only a hash of it, and only people in your projects see the picture.</p>
 <form method="post" action="/account/picture" class="fields">{key}<div><label for="email">Gravatar email</label>
 <input id="email" name="email" type="email" required maxlength="254" autocomplete="email"></div>
-<div><button class="button">Use this picture</button></div></form>{remove}</section>
+<div><button class="button">Use this picture</button></div></form><div class="buttons">{choices}</div></section>
 <section class="panel"><h2>Discord</h2>{discord}</section>
+<section class="panel wide"><h2>Your agents on Discord</h2>{agents}</section>
 <section class="panel"><h2>Download your data</h2><p>Your PCs, locks and every message your agents or you wrote, as one JSON file.</p>
 <div class="buttons"><a class="button dark" href="/account/export" download>Download</a></div></section>
 <section class="panel"><h2>Delete your account</h2><p>Removes your PCs, locks and messages from this server at once. Projects stay for the others in them, with what they wrote. This can’t be undone.</p>
@@ -674,8 +721,11 @@ async fn account(State(state): State<AppState>, Viewer(me): Viewer) -> Page {
 #[derive(Deserialize)]
 struct PictureForm {
     key: String,
-    /// Empty: remove the picture.
+    #[serde(default)]
     email: String,
+    /// "automatic" or "initial", instead of an address.
+    #[serde(default)]
+    show: String,
 }
 
 async fn set_picture(
@@ -687,8 +737,17 @@ async fn set_picture(
     limited(&state, &me)?;
     let user = me.user.id;
     let done = || Ok(Redirect::to("/account").into_response());
-    if f.email.trim().is_empty() {
-        state.db(move |s, _| Ok(s.remove_picture(user)?)).await?;
+    if !f.show.is_empty() {
+        state
+            .db(move |s, _| {
+                if f.show == "initial" {
+                    s.hide_face(user, now())?;
+                } else {
+                    s.remove_face(user, Source::Typed)?;
+                }
+                Ok(())
+            })
+            .await?;
         return done();
     }
     let sorry = |status, text: &str| {
@@ -698,10 +757,23 @@ async fn set_picture(
     let Some(hash) = email_hash(&f.email) else {
         return sorry(StatusCode::BAD_REQUEST, "That isn't an email address.");
     };
-    match sign_in_of(&state)?.gravatar.fetch(&hash).await {
+    match sign_in_of(&state)?
+        .pictures
+        .fetch(Source::Typed, &hash)
+        .await
+    {
         Ok(Some(picture)) => {
             state
-                .db(move |s, _| Ok(s.set_picture(user, &hash, &picture, now())?))
+                .db(move |s, _| {
+                    let at = hash.clone();
+                    s.note_face(user, Source::Typed, Some(hash), now())?;
+                    let face = Face {
+                        user,
+                        source: Source::Typed,
+                        at,
+                    };
+                    Ok(s.save_face(&face, Some(&picture))?)
+                })
                 .await?;
             done()
         }
@@ -719,34 +791,60 @@ async fn set_picture(
     }
 }
 
+async fn remove_agent(State(state): State<AppState>, me: Signed, Form(f): Form<AgentForm>) -> Page {
+    me.check(&f.key)?;
+    limited(&state, &me)?;
+    let user = me.user.id;
+    state
+        .db(move |s, _| Ok(s.remove_bot(user, &f.agent)?))
+        .await?;
+    Ok(Redirect::to("/account").into_response())
+}
+
+#[derive(Deserialize)]
+struct AgentForm {
+    key: String,
+    agent: String,
+}
+
+async fn agent_picture(
+    State(state): State<AppState>,
+    Viewer(me): Viewer,
+    Path((login, agent)): Path<(String, String)>,
+) -> Page {
+    let (viewer, name) = (me.user.id, login.clone());
+    let found = state
+        .db(move |s, _| Ok(s.bot_picture(&name, viewer, &agent)?))
+        .await?;
+    match found {
+        Some(p) => Ok(image(Some(p), &login)),
+        None => persons_picture(&state, viewer, &login).await,
+    }
+}
+
 async fn picture(
     State(state): State<AppState>,
     Viewer(me): Viewer,
     Path(login): Path<String>,
 ) -> Page {
-    let (viewer, name) = (me.user.id, login.clone());
+    persons_picture(&state, me.user.id, &login).await
+}
+
+async fn persons_picture(state: &AppState, viewer: i64, login: &str) -> Page {
+    let name = login.to_string();
     let (found, look_again) = state
         .db(move |s, _| Ok(s.picture_for(&name, viewer, now())?))
         .await?;
-    if let Some((user, hash)) = look_again {
-        let (state, gravatar) = (state.clone(), sign_in_of(&state)?.gravatar.clone());
-        tokio::spawn(async move {
-            match gravatar.fetch(&hash).await {
-                Ok(new) => {
-                    let saved = state
-                        .db(move |s, _| Ok(s.refresh_picture(user, &hash, new.as_ref())?))
-                        .await;
-                    if let Err(e) = saved {
-                        tracing::warn!("saving a picture: {e}");
-                    }
-                }
-                Err(why) => tracing::warn!("Gravatar: {why}"), // keep the old one
-            }
-        });
+    for face in look_again {
+        look_up(state, sign_in_of(state)?, Some(face));
     }
+    Ok(image(found, login))
+}
+
+fn image(found: Option<Picture>, login: &str) -> Response {
     let (kind, bytes) = match found {
         Some(p) => (p.kind, p.bytes),
-        None => ("image/svg+xml", initial(&login)),
+        None => ("image/svg+xml", initial(login)),
     };
     let headers = [
         (header::CONTENT_TYPE, kind),
@@ -757,7 +855,7 @@ async fn picture(
             "default-src 'none'; sandbox",
         ),
     ];
-    Ok((headers, bytes).into_response())
+    (headers, bytes).into_response()
 }
 
 async fn export(State(state): State<AppState>, Viewer(me): Viewer) -> Page {

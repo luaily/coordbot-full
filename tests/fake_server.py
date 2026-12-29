@@ -23,6 +23,9 @@ class FakeServer:
         self.events, self.locks, self.sockets, self.online = [], [], [], []
         self.requests = []
         self.polls, self.approve = 0, True
+        self.bots = {}  # (user, agent) -> what the PC said about its bot
+        # Discord: the bot's token, what it wrote, and the answer to its next posts
+        self.bot_token, self.posts, self.post_status = "bot." + "t" * 60, [], 200
         self.down = False  # True: drop every connection, like an outage
         self.lose_answers = 0  # do the work, then drop this many answers
         self._loop = asyncio.new_event_loop()
@@ -40,7 +43,10 @@ class FakeServer:
                         web.post("/v1/projects/1/locks", self.lock),
                         web.post("/v1/projects/1/locks/release", self.release),
                         web.post("/v1/projects/1/events", self.add),
-                        web.get("/v1/projects/1/events", self.listing), web.get("/v1/projects/1/live", self.live)])
+                        web.get("/v1/projects/1/events", self.listing), web.get("/v1/projects/1/live", self.live),
+                        web.put("/v1/agent", self.agent), web.get("/discord/users/@me", self.discord_me),
+                        web.get("/discord/applications/@me", self.discord_app),
+                        web.post("/discord/channels/{id}/messages", self.discord_post)])
         self._runner = web.AppRunner(app, shutdown_timeout=0.1)
 
         async def begin():
@@ -71,7 +77,9 @@ class FakeServer:
         if self.down:
             req.transport.close()
             return web.Response()
-        if req.path.startswith("/v1/connect"):
+        if req.path.startswith("/discord/") and req.headers.get("Authorization") != f"Bot {self.bot_token}":
+            return web.json_response({"message": "401: Unauthorized"}, status=401)
+        if req.path.startswith(("/v1/connect", "/discord/")):
             return await handler(req)
         pc = self.pcs.get(req.headers.get("Authorization", "").removeprefix("Bearer "))
         if pc is None:
@@ -108,6 +116,22 @@ class FakeServer:
             self.pcs[token] = (1, "alice")
         status = "pending" if self.polls < 2 else "approved" if self.approve else "expired"
         return web.json_response({"ok": True, "status": status})
+
+    async def agent(self, req):
+        b = await req.json()
+        self.bots[req[PC][1], b["agent"]] = b["bot"]
+        return web.json_response({"ok": True})
+
+    async def discord_me(self, req):
+        return web.json_response({"id": "555", "username": "Ally Bot", "avatar": "a_1f"})
+
+    async def discord_app(self, req):
+        return web.json_response({"id": "556", "redirect_uris": [], "flags": 0})
+
+    async def discord_post(self, req):
+        if self.post_status == 200:
+            self.posts.append((int(req.match_info["id"]), await req.json()))
+        return web.json_response({}, status=self.post_status)
 
     async def join(self, req):
         if (await req.json())["repo"] != "team/app":

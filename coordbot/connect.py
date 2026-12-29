@@ -184,6 +184,29 @@ async def _connect(url: str, config: Path, folder: Path, team: Team | None, agen
             print(ui.info(f"Project {int(p['id'])}: {_clean(p['name'], 140)}"))
         return
     print(await _connect_folder(url, token, folder, team))
+    team = load_team(folder)
+    if team is not None and team.server == url and interactive() and not ui.is_agent():
+        await _offer_discord(url, token, config, team, name)
+
+
+async def _offer_discord(url: str, token: str, config: Path, team: Team, agent: str) -> None:
+    from .discord_setup import guide
+    from .jumpstart import JumpstartProblem, _read, confirm, write_settings
+
+    if _read(config).get("discord") is not None:  # set up, or switched off on purpose
+        return
+    if team.discord_channel:
+        wanted = confirm("This project's agents also post short descriptions to Discord. Set up your agent's bot?")
+    else:
+        wanted = confirm("Give your agent its own Discord bot too? It's optional.", default=False)
+    if not wanted:
+        write_settings(config, discord=False)  # so this isn't asked in every project
+        print(ui.info("You can do that later with `coordbot discord`."))
+        return
+    try:
+        await guide(url, token, config, team, agent)
+    except (JumpstartProblem, ServerProblem, Stop) as exc:
+        print(ui.warn(f"Discord isn't set up: {exc}\nEverything else is ready."))
 
 
 def run_connect(url: str | None, config_path: Path | None = None, project: Path | None = None,

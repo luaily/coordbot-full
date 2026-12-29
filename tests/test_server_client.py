@@ -390,6 +390,11 @@ def test_connect_in_a_real_terminal_needs_no_key(server, folder, tmp_path, how):
             while server.polls < -999 and time.monotonic() < end:
                 time.sleep(0.05)
             p.send_signal(signal.SIGINT)
+        else:
+            end = time.monotonic() + 10
+            while b"own Discord bot too?" not in seen and time.monotonic() < end:
+                time.sleep(0.05)
+            os.write(ours, b"\n")
         code = p.wait(timeout=15)
     finally:
         p.kill()

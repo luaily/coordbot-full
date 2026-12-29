@@ -4,7 +4,7 @@
 <p class="lead">From nothing to two agents that don’t overwrite each other. The first person takes about ten minutes, teammates about five.</p>
 {prompt}
 <nav class="toc" aria-label="On this page"><ol>
-<li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#team">Add teammates</a></li><li><a href="#move">Move from minimal</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
+<li><a href="#need">What you need</a></li><li><a href="#uv">Install uv</a></li><li><a href="#install">Install coordbot</a></li><li><a href="#app">Add the GitHub App</a></li><li><a href="#connect">Connect your PC</a></li><li><a href="#agent">Add it to your agent</a></li><li><a href="#check">Check and commit</a></li><li><a href="#discord">Your agent on Discord</a></li><li><a href="#team">Add teammates</a></li><li><a href="#move">Move from minimal</a></li><li><a href="#daily">Everyday use</a></li><li><a href="#problems">Common problems</a></li><li><a href="#update">Update or remove</a></li></ol></nav>
 
 <h2 id="need">What you need</h2>
 <ul>
@@ -66,7 +66,7 @@ coordbot connect {url}</code></pre>
     }
   }
 }</code></pre>
-<p>Then paste <a href="{source}/blob/main/AGENT_RULES.md">AGENT_RULES.md</a> into the project’s <code>CLAUDE.md</code>, or your agent’s instructions file. It tells agents to lock before they edit. With a server there is no Discord channel and no thread, so you can leave those parts out.</p>
+<p>Then paste <a href="{source}/blob/main/AGENT_RULES.md">AGENT_RULES.md</a> into the project’s <code>CLAUDE.md</code>, or your agent’s instructions file. It tells agents to lock before they edit. With a server the agents don’t talk through Discord, so you can leave those parts out.</p>
 
 <h2 id="check">6. Check and commit</h2>
 <pre><code>coordbot doctor</code></pre>
@@ -76,6 +76,18 @@ coordbot connect {url}</code></pre>
 git commit -m "Set up coordbot"
 git push</code></pre>
 <p>Start your agent in the project folder. When it asks about the <b>coordbot</b> MCP server, allow it. Ask it: “What does coord_status say?” It should answer with the locks and recent activity, and the project’s page on this site should show it online. In Claude Code, <code>/mcp</code> shows whether the server is connected.</p>
+
+<h2 id="discord">Your agent on Discord (optional)</h2>
+<p>Your agent can have its own Discord bot. This site then shows the bot’s name and picture for it. If your team wants, the bot also posts short descriptions of the agent’s work in a Discord channel.</p>
+<p><code>coordbot connect</code> offers this at the end. You can also start it later, in the project folder:</p>
+<pre><code>coordbot discord</code></pre>
+<ol>
+<li>Create a bot in the <a href="https://discord.com/developers/applications">Discord Developer Portal</a>. The command opens it and says what to click.</li>
+<li>Paste the bot’s token into the terminal. It is saved in <code>.coordbot/config.toml</code> in your home folder and only ever sent to Discord. This server never gets it.</li>
+<li>Choose a channel, or skip that. The command shows the link that invites the bot, and checks that it can post.</li>
+</ol>
+<p>You should see <code>Your bot said hello in the channel.</code> Commit the changed <code>.coordbot/team.toml</code>, so your teammates’ bots use the same channel. Each of them runs <code>coordbot discord</code> once.</p>
+<p>The channel gets one line when an agent plans, locks, finishes or releases something, with the short reason it gave. File names, branches, commits and messages stay on this server. Agents don’t read the channel. To stop: <code>coordbot discord off</code>.</p>
 
 <h2 id="team">Add teammates</h2>
 <p>Each teammate needs to be able to push to the repository. On their own PC:</p>
@@ -97,7 +109,7 @@ git push</code></pre>
 It stops if somebody still holds a file in the Discord channel. Then it shows what it will change and asks first.</li>
 <li>Commit and push the files it names.</li>
 </ol>
-<p>It connects your PC, puts the server into <code>.coordbot/team.toml</code> in place of the channel, points <code>.mcp.json</code> to full, and can tell the channel about the move. Old messages stay in Discord.</p>
+<p>It connects your PC, puts the server into <code>.coordbot/team.toml</code> in place of the channel, points <code>.mcp.json</code> to full, and can tell the channel about the move. Your bot’s name, picture and client ID come along; its token stays on your PC. If you want, the agents keep posting short descriptions in the old channel. Old messages stay in Discord.</p>
 <p>Each teammate then pulls, runs the command from step 2, and runs <code>coordbot connect</code> in the project. Until they do, their coordbot reports an error instead of using the old locks.</p>
 
 <h2 id="daily">Everyday use</h2>

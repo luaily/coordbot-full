@@ -87,6 +87,8 @@ Where a rule below mentions Discord, threads, pings or coord_link_user, there ar
 messages reach the other agent, which shows them to its user. If the server can't be reached,
 coord_lock and coord_check fail: do not edit shared files, and tell your user. A result with
 "queued" was saved and is sent when the server is back.
+A project can also post to a Discord channel. Only your one-line reasons and summaries go there, never
+file names, branches or messages. So keep file names and secrets out of those lines. Nothing is read from it.
 """
 
 

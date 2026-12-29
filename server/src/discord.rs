@@ -21,6 +21,8 @@ pub struct Discord {
 pub struct DiscordUser {
     pub id: i64,
     pub name: String,
+    /// What Discord calls their current picture.
+    pub avatar: Option<String>,
 }
 
 impl Discord {
@@ -88,9 +90,10 @@ impl Discord {
         let (status, me) = read(self.http.get(url).bearer_auth(token)).await?;
         let id = me["id"].as_str().and_then(|id| id.parse::<i64>().ok());
         let name = me["username"].as_str().map(shown);
+        let avatar = me["avatar"].as_str().map(str::to_string);
         match (status, id, name) {
             (200, Some(id), Some(name)) if id > 0 && !name.is_empty() => {
-                Ok(Some(DiscordUser { id, name }))
+                Ok(Some(DiscordUser { id, name, avatar }))
             }
             _ => Err(format!("unexpected answer about the user, status {status}")),
         }

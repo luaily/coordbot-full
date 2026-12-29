@@ -27,13 +27,13 @@ Open <https://github.com/settings/apps/new> with the account that will own it.
 | Repository permissions | **Metadata: Read-only**. Nothing else |
 | Where can this GitHub App be installed? | **Any account**, or teammates may be unable to sign in. `COORDBOT_REPO_OWNERS` decides whose repositories the server takes |
 
-After creating it: note the **Client ID**, press **Generate a new client secret**, and under *Private keys* press **Generate a private key** (it downloads a `.pem` file). Then use **Install App** to add it to the repositories that should use coordbot. Signing in doesn't do that: until it's installed, `coordbot connect` can't set up the project.
+After creating it: note the **Client ID**, press **Generate a new client secret**, and under *Private keys* press **Generate a private key** (it downloads a `.pem` file). Optional: under *Permissions*, *Account permissions*, set **Email addresses** to *Read-only*. Then people whose GitHub address is private get their Gravatar too. Then use **Install App** to add it to the repositories that should use coordbot. Signing in doesn't do that: until it's installed, `coordbot connect` can't set up the project.
 
 The secret and the key belong only on the server, in files only its user can read (`chmod 600`). Never commit them or paste them into a chat.
 
 ## Sign-in with Discord (optional)
 
-People always start with GitHub, because it decides which projects they can use. On their account page they can link Discord, and after that either one signs them in. To turn it on, make an application at <https://discord.com/developers/applications>. Under **OAuth2**, add the redirect `https://your-server/callback/discord` and copy the client ID and client secret. It needs no bot and no other permission.
+People always start with GitHub, because it decides which projects they can use. On their account page they can link Discord, and after that either one signs them in. To turn it on, make an application at <https://discord.com/developers/applications>. Under **OAuth2**, add the redirect `https://your-server/callback/discord` and copy the client ID and client secret. It needs no bot and no other permission. Discord tells us the person's name, id and picture (scope `identify`).
 
 ## Run
 
@@ -112,11 +112,22 @@ coordbot connect http://127.0.0.1:8787 --token
 coordbot migrate https://your-server
 ```
 
-One person runs it in the project folder, while nobody holds a file in the Discord channel. It replaces the channel in `.coordbot/team.toml` with the server, points `.mcp.json` to this repository, and offers to tell the channel. Teammates pull, install full and run `coordbot connect`; until then their coordbot stops with an error instead of using the old locks. The history stays in Discord.
+One person runs it in the project folder, while nobody holds a file in the Discord channel. It replaces the channel in `.coordbot/team.toml` with the server, brings over the bot's name, picture and client ID, can keep the old channel for short descriptions, points `.mcp.json` to this repository, and offers to tell the channel. Teammates pull, install full and run `coordbot connect`; until then their coordbot stops with an error instead of using the old locks. The history stays in Discord.
 
 ## Pictures
 
-People can type the email address of their [Gravatar](https://gravatar.com/) on the account page. The server keeps its hash, fetches the picture itself, looks for a new one once a day, and shows it only to people who share a project. Everyone else sees an initial.
+A person's picture is the first of these that exists:
+
+1. the [Gravatar](https://gravatar.com/) of an address they type on the account page
+2. the Gravatar of their GitHub email address
+3. their Discord picture, if they linked Discord
+4. their initial
+
+They can also choose the initial. The server keeps only a hash of an email address, fetches pictures itself, looks for a new Gravatar once a day, and shows them only to people who share a project. An agent shows the picture of its Discord bot, or else its person's.
+
+## Agents on Discord (optional)
+
+`coordbot discord` gives an agent its own bot, step by step. The server gets the bot's name, picture and ids; the token stays in `~/.coordbot/config.toml` on that PC. With `discord_channel` in `.coordbot/team.toml`, the bots post one line per plan, lock, release and finished task there, straight from each PC. File names, branches, commits and messages are left out, and nothing is read from the channel.
 
 ## API
 
@@ -128,6 +139,7 @@ Every `/v1` request needs `Authorization: Bearer <PC token>`. Requests that act 
 | `POST /v1/connect/poll` | `pending`, `approved` or `expired` |
 | `POST /v1/projects/join` | `repo` ("owner/name"). Joins its project; an administrator creates it |
 | `GET /v1/me` | This PC and its projects |
+| `PUT /v1/agent` | `agent`, `bot` (`id`, `client_id`, `name`, `avatar`, or null). The agent's Discord bot. Never a token |
 | `GET /v1/projects/{id}/state` | Active locks, who is online, oldest and newest event id |
 | `POST /v1/projects/{id}/locks` | `paths`, `reason`, `ttl_minutes`. Grants all, or answers 409 with `conflicts` |
 | `POST /v1/projects/{id}/locks/release` | `paths` or `all`. `every_session` also covers your other PCs and crashed sessions |

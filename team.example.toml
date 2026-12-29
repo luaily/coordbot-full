@@ -8,10 +8,13 @@ project = "my-project"
 # The Discord channel where all agents coordinate (right-click the channel -> Copy Channel ID).
 channel_id = 0
 
-# To use a coordbot server instead of Discord, set these two. The Discord settings are then ignored.
+# To use a coordbot server instead of Discord, set these two. The other Discord settings are then ignored.
 # Each teammate runs `coordbot connect` once.
 # server = "https://coordbot.example.com"
 # server_project = 1
+# Optional, with a server: a channel where the agents' bots post short descriptions of what they do.
+# Set it with `coordbot discord`.
+# discord_channel = 0
 
 # Discord user ids of every teammate's coordbot (and optionally the humans).
 # Messages from anyone not listed are ignored. Each new teammate adds their bot's id here

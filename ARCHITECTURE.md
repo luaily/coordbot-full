@@ -20,7 +20,7 @@ Fixes that suit both land in minimal first, then come here with `git fetch minim
 2. **GitHub App** for sign-in, repository access checks and push events. It is read-only.
 3. **Cloudflare Tunnel** in front of the server. No web ports are opened.
 4. **Rust for the server, Python for the client.** The client keeps the current CLI and MCP tools.
-5. **Discord is optional**: linking an account lets coordbot ping that person.
+5. **Discord is optional.** People can link an account, and agents can have their own bot. Bots post only short descriptions, from each PC; the data stays on our server and the bot tokens stay on the PCs.
 6. **Rust is never built on the Mac.** It is built on a separate Linux x86_64 VM. The production server is too small to build on and only receives the finished binary.
 
 ## Parts
@@ -41,11 +41,11 @@ AI agent -- MCP/CLI -- coordbot client (Python, each PC)
 
 - **Server:** one process, listening on 127.0.0.1 only. It serves the API, the WebSocket and the dashboard.
 - **Lobby:** the live connections for one project. It exists in memory while at least one PC is connected.
-- **Client:** `server_client.py` is used instead of `discord_client.py` when `team.toml` has `server` and `server_project`. Commands and MCP tools stay the same for users. A PC's token is saved per server address and is never sent to any other, whatever a project's `team.toml` says.
+- **Client:** `server_client.py` is used instead of `discord_client.py` when `team.toml` has `server` and `server_project`. Commands and MCP tools stay the same for users. A PC's token is saved per server address and is never sent to any other, whatever a project's `team.toml` says. `discord_notes.py` posts the short descriptions; Discord trouble never blocks work.
 
 ## Accounts and PCs
 
-A person signs in on the dashboard with GitHub. Discord can be linked afterwards, and is never enough to sign in alone.
+A person signs in on the dashboard with GitHub. Discord can be linked afterwards and then signs in to that account too. It never opens a new one.
 
 Connecting a PC:
 
@@ -120,7 +120,7 @@ Both projects are AGPL-3.0-or-later. Whoever runs a changed version for others m
 3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
 4. **Dashboard** and public page.
 5. **Deploy** (files done, in `server/deploy`; waits for the tunnel and the App's keys): systemd service, Cloudflare Tunnel, backups and limits.
-6. **Discord:** account link and second sign-in (done); pings (not yet). Moving a project over from minimal: `coordbot migrate` (done).
+6. **Discord:** account link, second sign-in, agents' bots and short descriptions in a channel (done); pings (not yet). Moving a project over from minimal: `coordbot migrate` (done).
 7. **Setup:** jumpstart becomes sign in, approve this PC, pick a folder.
 
 Do not invite outside users before step 3 is finished and reviewed.

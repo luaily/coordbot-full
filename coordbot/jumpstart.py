@@ -108,7 +108,8 @@ def write_settings(path: Path, **values: object) -> None:
         write_config(path)
     text = path.read_text(encoding="utf-8")
     for key, val in values.items():
-        text = set_line(text, key, _toml_str(val) if isinstance(val, str) else str(val))
+        text = set_line(text, key, _toml_str(val) if isinstance(val, str)
+                        else str(val).lower() if isinstance(val, bool) else str(val))
     tomllib.loads(text)  # never write a broken file
     path.write_text(text, encoding="utf-8")
     try:

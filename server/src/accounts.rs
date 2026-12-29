@@ -4,6 +4,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 use crate::discord::DiscordUser;
+use crate::pictures::Source;
 use crate::store::{hash, Result, Store};
 
 /// Access lapses when GitHub hasn't confirmed it for this long.
@@ -141,7 +142,7 @@ impl Store {
             "DELETE FROM discord_links WHERE user_id = ?1",
             params![user],
         )?;
-        Ok(())
+        self.remove_face(user, Source::Discord)
     }
 
     pub fn discord_of(&self, user: i64) -> Result<Option<DiscordUser>> {
@@ -154,6 +155,7 @@ impl Store {
                     Ok(DiscordUser {
                         id: r.get(0)?,
                         name: r.get(1)?,
+                        avatar: None, // only kept as a picture
                     })
                 },
             )

@@ -16,11 +16,11 @@ use sha2::{Digest, Sha256};
 use crate::accounts::{clean_code, User, SESSION_S};
 use crate::api::{now, ApiError, AppState};
 use crate::dashboard;
-use crate::discord::Discord;
+use crate::discord::{Discord, DiscordUser};
 use crate::github::GitHub;
 use crate::limit::{caller, Kind};
-use crate::pictures::Gravatar;
-use crate::store::{hex, random_hex};
+use crate::pictures::{discord_at, Face, Pictures, Source};
+use crate::store::{hex, random_hex, Store, StoreError};
 
 /// Set when the server has a GitHub App. `url` is the address people open, without a final slash.
 #[derive(Clone)]
@@ -28,7 +28,7 @@ pub struct SignIn {
     pub github: Arc<GitHub>,
     /// The second way to sign in, if it is set up.
     pub discord: Option<Arc<Discord>>,
-    pub gravatar: Arc<Gravatar>,
+    pub pictures: Arc<Pictures>,
     pub url: String,
     /// GitHub accounts whose repositories may use this server. "*" allows all.
     pub owners: Vec<String>,
@@ -609,14 +609,19 @@ async fn callback(
         .who(&code, verifier, &sign_in.callback())
         .await
         .map_err(ApiError::from)?;
-    let Some((github_id, name)) = who else {
+    let Some(who) = who else {
         return Err(again(
             "GitHub didn't accept the sign-in any more. Try again.",
         ));
     };
-    let user = state
-        .db(move |s, _| Ok(s.sign_in(github_id, &name, now())?))
+    let (user, face) = state
+        .db(move |s, _| {
+            let user = s.sign_in(who.id, &who.login, now())?;
+            let face = s.note_face(user, Source::GitHub, who.email_hash, now())?;
+            Ok((user, face))
+        })
         .await?;
+    look_up(&state, sign_in, face);
     signed_in(&state, sign_in, user, "login").await
 }
 
@@ -637,7 +642,31 @@ async fn signed_in(state: &AppState, sign_in: &SignIn, user: i64, used: &str) ->
     Ok(res)
 }
 
+/// Fetches a picture without keeping anybody waiting for it.
+pub(crate) fn look_up(state: &AppState, sign_in: &SignIn, face: Option<Face>) {
+    let Some(face) = face else { return };
+    let (state, pictures) = (state.clone(), sign_in.pictures.clone());
+    tokio::spawn(async move {
+        match pictures.fetch(face.source, &face.at).await {
+            Ok(new) => {
+                let saved = state
+                    .db(move |s, _| Ok(s.save_face(&face, new.as_ref())?))
+                    .await;
+                if let Err(e) = saved {
+                    tracing::warn!("saving a picture: {e}");
+                }
+            }
+            Err(why) => tracing::warn!("a picture: {why}"), // keep the old one
+        }
+    });
+}
+
 // ---------- Discord ----------
+
+fn note_discord(s: &Store, user: i64, who: &DiscordUser) -> Result<Option<Face>, StoreError> {
+    let at = who.avatar.as_deref().and_then(|a| discord_at(who.id, a));
+    s.note_face(user, Source::Discord, at, now())
+}
 
 /// `purpose` comes back in the cookie: "login", or the account that wants to link.
 fn to_discord(state: &AppState, headers: &HeaderMap, purpose: &str) -> Page {
@@ -717,14 +746,20 @@ async fn discord_callback(
         return Err(sorry(StatusCode::BAD_REQUEST, text));
     };
     if purpose == "login" {
-        let user = state
-            .db(move |s, _| Ok(s.sign_in_with_discord(&who)?))
+        let found = state
+            .db(move |s, _| {
+                let Some(user) = s.sign_in_with_discord(&who)? else {
+                    return Ok(None);
+                };
+                Ok(Some((user, note_discord(s, user, &who)?)))
+            })
             .await?;
-        let Some(user) = user else {
+        let Some((user, face)) = found else {
             let text = "No account here is linked to that Discord account. Sign in with GitHub \
                         first, then link Discord on your account page.";
             return Err(sorry(StatusCode::NOT_FOUND, text));
         };
+        look_up(&state, sign_in, face);
         return signed_in(&state, sign_in, user, "discord").await;
     }
     // Linking: still the same person in this browser as when it started.
@@ -735,12 +770,18 @@ async fn discord_callback(
     };
     let user = me.user.id;
     let linked = state
-        .db(move |s, _| Ok(s.link_discord(user, &who, now())?))
+        .db(move |s, _| {
+            if !s.link_discord(user, &who, now())? {
+                return Ok(None);
+            }
+            Ok(Some(note_discord(s, user, &who)?))
+        })
         .await?;
-    if !linked {
+    let Some(face) = linked else {
         let text = "That Discord account is already linked to another account here.";
         return Err(sorry(StatusCode::CONFLICT, text));
-    }
+    };
+    look_up(&state, sign_in, face);
     let gone = sign_in.set_cookie("discord", "", 0);
     Ok(([(header::SET_COOKIE, gone)], Redirect::to("/account")).into_response())
 }

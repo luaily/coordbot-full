@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::api::now;
+use crate::pictures::email_hash;
 
 pub struct Settings {
     pub client_id: String,
@@ -41,6 +42,14 @@ impl std::fmt::Display for Unavailable {
 }
 
 type Answer<T> = Result<T, Unavailable>;
+
+/// Who signed in. The email address itself goes no further than this module.
+pub struct GitHubUser {
+    pub id: i64,
+    pub login: String,
+    /// For their Gravatar. None: GitHub doesn't tell us an address.
+    pub email_hash: Option<String>,
+}
 
 /// A repository the App is installed on, with a short-lived key to ask about it.
 pub struct Repo {
@@ -134,13 +143,13 @@ impl GitHub {
         .map_or(base, String::from)
     }
 
-    /// Who came back from GitHub: (id, login). None when the code isn't valid (any more).
+    /// Who came back from GitHub. None when the code isn't valid (any more).
     pub async fn who(
         &self,
         code: &str,
         verifier: &str,
         callback: &str,
-    ) -> Answer<Option<(i64, String)>> {
+    ) -> Answer<Option<GitHubUser>> {
         let s = &self.settings;
         let form = [
             ("client_id", s.client_id.as_str()),
@@ -172,7 +181,14 @@ impl GitHub {
             .await?
             .ok_or_else(|| odd("the user"))?;
         match (me["id"].as_i64(), text(&me, "login")) {
-            (Some(id), Some(login)) if valid_login(&login) => Ok(Some((id, login))),
+            (Some(id), Some(login)) if valid_login(&login) => {
+                let email_hash = self.email_hash(&me, &token).await;
+                Ok(Some(GitHubUser {
+                    id,
+                    login,
+                    email_hash,
+                }))
+            }
             _ => Err(odd("the user")),
         }
     }
@@ -264,6 +280,19 @@ impl GitHub {
         let claims = json!({"iat": t - 60, "exp": t + 300, "iss": self.settings.client_id});
         jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
             .map_err(|e| Unavailable(format!("can't use the App's key: {e}")))
+    }
+
+    /// Their public address. Without one, the main one: GitHub only tells that if the App has the
+    /// permission "Email addresses", and a picture isn't worth failing a sign-in for.
+    async fn email_hash(&self, me: &Value, token: &str) -> Option<String> {
+        if let Some(hash) = me["email"].as_str().and_then(email_hash) {
+            return Some(hash);
+        }
+        let all = self.get("/user/emails", token).await.ok()??;
+        all.as_array()?
+            .iter()
+            .find(|e| e["primary"] == true && e["verified"] == true)
+            .and_then(|e| email_hash(e["email"].as_str()?))
     }
 
     async fn installation_token(&self, id: i64, mut body: Value) -> Answer<Option<Value>> {

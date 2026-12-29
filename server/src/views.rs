@@ -236,14 +236,27 @@ impl Store {
         let discord = self
             .discord_of(user.id)?
             .map(|d| json!({"id": d.id.to_string(), "name": d.name}));
-        let gravatar: Option<String> = self
+        let mut st = self
             .conn
-            .query_row(
-                "SELECT email_hash FROM pictures WHERE user_id = ?1",
-                params![user.id],
-                |r| r.get(0),
-            )
-            .optional()?;
+            .prepare("SELECT source, ref FROM faces WHERE user_id = ?1 ORDER BY source")?;
+        let pictures = st
+            .query_map(params![user.id], |r| {
+                let from = match r.get(0)? {
+                    0 => "Gravatar, address you typed (hash; empty: no picture)",
+                    1 => "Gravatar, GitHub email (hash)",
+                    _ => "Discord",
+                };
+                Ok(json!({"from": from, "ref": r.get::<_, String>(1)?}))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let bots: Vec<Value> = self
+            .bots_of(user.id)?
+            .into_iter()
+            .map(|(agent, b)| {
+                json!({"agent": agent, "bot_id": b.id.to_string(), "name": b.name,
+                       "client_id": b.client_id.to_string()})
+            })
+            .collect();
         let projects = self.projects_of(user.id)?;
         let mut locks = Vec::new();
         for project in &projects {
@@ -262,7 +275,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(json!({
             "github_name": user.login, "github_id": user.github_id, "first_sign_in": created_at,
-            "discord": discord, "gravatar_email_hash": gravatar,
+            "discord": discord, "pictures": pictures, "agents_on_discord": bots,
             "times_are": "seconds since 1970-01-01 UTC",
             "pcs": pcs, "projects": projects, "locks": locks, "messages": messages,
         }))
