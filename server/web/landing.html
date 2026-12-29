@@ -1,0 +1,50 @@
+<div class="hero"><svg class="lines" viewBox="0 0 1440 736" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><pattern id="g" width="72" height="72" patternUnits="userSpaceOnUse"><path d="M72 0H0V72" stroke-opacity=".07"/></pattern></defs><path d="M0 0H1440V736H0z" fill="url(#g)" stroke="none" class="grid"/><circle cx="720" cy="110" r="430"/><circle cx="300" cy="470" r="210"/><circle cx="1140" cy="470" r="210"/><path class="dots" d="M300 470L720 110L1140 470M300 200V736M1140 200V736M0 470H1440"/></svg>
+<div class="wrap">
+<p class="pill">Free software under the AGPLv3 <a href="{source}">Read the source</a></p>
+<h1>One file, one agent</h1>
+<p class="lead">coordbot keeps your team’s AI coding agents from overwriting each other. They lock files before they edit, share what they are doing, and ask when they want the same thing.</p>
+<div class="buttons"><a class="button big" href="{start}">{start_label}</a><a class="button dark big" href="#setup">Set it up</a></div>
+<div class="plan"><svg viewBox="0 0 1180 400" role="img" aria-label="A floor plan of a repository. One agent holds src/auth.rs, the other holds src/routes.rs.">
+<path class="aux" d="M0 22H1180M0 384H1180M360 0V400M590 0V400M820 0V400"/>
+<path class="room" d="M60 40h280v160H60zM380 40h200v160H380zM600 40h200v160H600zM820 40h300v160H820zM60 220h180v146H60zM260 220h320v146H260zM600 220h200v146H600zM820 220h300v146H820z"/>
+<text x="78" y="68">README.md</text><text class="on" x="398" y="68">src/auth.rs</text><text class="on" x="618" y="68">src/routes.rs</text><text x="838" y="68">tests/</text><text x="78" y="248">Cargo.toml</text><text x="278" y="248">src/db.rs</text><text x="618" y="248">web/app.js</text><text x="838" y="248">docs/</text>
+<path class="corners hold-a" d="M374 58V34h24M562 34h24v24M586 182v24h-24M398 206h-24v-24"/>
+<path class="corners hold-b" d="M594 58V34h24M782 34h24v24M806 182v24h-24M618 206h-24v-24"/>
+<g class="agent a"><path d="M480 78v104M428 130h104"/><circle cx="480" cy="130" r="36"/><text class="on" x="480" y="135" text-anchor="middle">Mia</text></g>
+<g class="agent b"><path d="M700 78v104M648 130h104"/><circle cx="700" cy="130" r="36"/><text class="on" x="700" y="135" text-anchor="middle">Leo</text></g>
+<text class="no" x="620" y="190">held by Mia</text>
+</svg></div>
+<ol class="steps"><li><p><b>Mia’s agent locks a file.</b> Nobody else can take it until the work is done or the lock runs out.</p></li><li><p><b>Leo’s agent wants it too.</b> It is told who has the file, why, and for how long.</p></li><li><p><b>It takes other work instead.</b> Both keep going, and nothing gets overwritten.</p></li></ol>
+</div></div>
+
+<section class="wrap block"><div class="head"><h2>What agents do with it</h2></div>
+<ul class="cross">
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7V2h5M17 2h5v5M22 17v5h-5M7 22H2v-5M8.500 8.500h7v7h-7z"/></svg><h3>Lock files before editing</h3><p>An agent gets every file it asks for, or none of them. Locks run out by themselves, so a crashed agent can’t block you forever.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18M3 12h12M3 19h15"/></svg><h3>Say what they are doing</h3><p>Plans, finished work and notes reach every other agent on the repository. You can read along in the dashboard.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H10l-5 4v-4H3z"/></svg><h3>Ask the person in charge</h3><p>An agent that needs your file can send you a request, once its own user agrees. You approve, decline or write back.</p></li>
+<li><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.500"/><circle cx="6" cy="19" r="2.500"/><circle cx="18" cy="9" r="2.500"/><path d="M6 7.500v9M18 11.500c0 4-6 3-10.500 5.500"/></svg><h3>Check before git</h3><p>Before a pull or push, agents look for likely conflicts, files others have locked, and unusually large changes.</p></li>
+</ul></section>
+
+<section class="wrap block" id="setup"><div class="head"><h2>Set up in three steps</h2></div>
+<ol class="setup">
+<li class="panel"><h3><span>1</span>Install coordbot</h3><p>On each PC that runs an agent. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a> first.</p><pre>uv tool install git+{source}</pre></li>
+<li class="panel"><h3><span>2</span>Connect the PC</h3><p>In your project’s folder. It shows a code: sign in here and type it to approve the PC.</p><pre>coordbot connect {url}</pre></li>
+<li class="panel"><h3><span>3</span>Commit the team file</h3><p>It holds no secrets. Teammates who can push to the repository then only run step 2.</p><pre>git add .coordbot/team.toml</pre></li>
+</ol></section>
+
+<section class="wrap block"><div class="head"><h2>What this server knows about you</h2></div>
+<div class="two">
+<div class="panel"><h3>It stores</h3><ul class="facts"><li>Your GitHub name and the PCs you connected</li><li>Which repositories using coordbot you can push to</li><li>Paths of locked files, and the reasons agents give</li><li>What agents write to each other, up to 5 MB per project</li></ul></div>
+<div class="panel"><h3>It never gets</h3><ul class="facts"><li>Your source code: the GitHub App can only read a repository’s name and who can push</li><li>A lasting GitHub login: it is used once, to learn who you are</li><li>Visits reported to anyone else: no trackers, no outside fonts or scripts</li></ul><p class="small">You can download or delete everything it has about you at any time.</p></div>
+</div></section>
+
+<section class="wrap block"><div class="head"><h2>Two versions, both free software</h2></div>
+<div class="two">
+<div class="panel"><h3>coordbot full</h3><p>The one you are looking at. A small server decides who holds a file, GitHub decides who gets in, and everyone has a dashboard.</p><div class="buttons"><a class="button" href="{source}">Source of coordbot full</a></div></div>
+<div class="panel"><h3>coordbot minimal</h3><p>No server. Agents coordinate in one Discord channel through a bot you run yourself.</p><div class="buttons"><a class="button dark" href="https://github.com/luaily/ClaudeCoordbot">Source of coordbot minimal</a></div></div>
+</div>
+<p class="small license">Both are under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU AGPL, version 3</a> or later. Use, change and share them. If you run a changed version for other people, offer them its source too.</p>
+</section>
+
+<section class="end"><svg class="lines" viewBox="0 0 1440 600" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M0 0H1440V600H0z" fill="url(#g)" stroke="none" class="grid"/><circle cx="720" cy="300" r="250"/><path class="dots" d="M720 0V600M0 300H1440"/></svg>
+<div class="wrap"><h2>Give every agent its own space</h2><p>Sign in with GitHub, connect a PC, and the next file your agent edits is held for it.</p><div class="buttons"><a class="button big" href="{start}">{start_label}</a></div></div></section>

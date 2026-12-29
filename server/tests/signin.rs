@@ -435,7 +435,9 @@ async fn sign_in_and_connect_a_pc() {
     assert!(w.can_use(&token, id).await);
 
     let (_, _, home) = b.get("/").await;
-    assert!(home.contains("team/app") && home.contains("/apps/coordbot-test/installations/new"));
+    assert!(home.contains(&format!("/projects/{id}\"")));
+    assert!(home.contains("/apps/coordbot-test/installations/new"));
+    let (_, _, home) = b.get("/pcs").await;
     let at = home.find("name=\"pc\" value=\"").unwrap() + 17;
     let pc = home[at..].split('"').next().unwrap().to_string();
     let (status, _) = b.post("/pcs/revoke", &[("key", &key), ("pc", &pc)]).await;
@@ -616,4 +618,193 @@ async fn guessing_is_limited() {
         last = w.join("cbpc_wrong").await.0;
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+// ---------- the dashboard ----------
+
+async fn say(w: &World, token: &str, project: i64, body: Value) -> i64 {
+    let path = format!("/v1/projects/{project}/events");
+    let (status, answer) = w.call(&path, token, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer["event_id"].as_i64().unwrap()
+}
+
+async fn take(w: &World, token: &str, project: i64, agent: &str, path: &str, reason: &str) {
+    let body = json!({"agent": agent, "session": "main", "paths": [path], "reason": reason});
+    let url = format!("/v1/projects/{project}/locks");
+    assert_eq!(w.call(&url, token, body).await.0, StatusCode::OK);
+}
+
+/// (alice's token, bob's token, project)
+async fn team(w: &World) -> (String, String, i64) {
+    let (alice, bob) = (w.connected(1, "alice").await, w.connected(2, "bob").await);
+    let id = w.join(&alice).await.1["project"]["id"].as_i64().unwrap();
+    assert_eq!(w.join(&bob).await.0, StatusCode::OK);
+    (alice, bob, id)
+}
+
+#[tokio::test]
+async fn outsiders_see_no_project() {
+    let w = world().await;
+    let (alice, _, id) = team(&w).await;
+    take(&w, &alice, id, "ally", "src/secret.rs", "").await;
+    let page = format!("/projects/{id}");
+    let (stamp, missing) = (format!("{page}/stamp"), "/projects/999".to_string());
+
+    let mut nobody = Browser::new(&w);
+    for path in [&page, &stamp, "/pcs", "/account", "/account/export"] {
+        let (status, to, body) = nobody.get(path).await;
+        assert_eq!((status, to.as_str()), (StatusCode::SEE_OTHER, "/"));
+        assert!(!body.contains("secret"));
+    }
+    let mut mallory = Browser::sign_in(&w, 3, "mallory").await;
+    let (_, _, home) = mallory.get("/").await;
+    assert!(!home.contains(&page) && home.contains("Start your first project"));
+    let (status, _, no) = mallory.get(&page).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(mallory.get(&missing).await.2, no, "they look the same");
+    assert_eq!(mallory.get(&stamp).await.0, StatusCode::NOT_FOUND);
+    let key = mallory.key().await;
+    for (what, field) in [("release", ("lock", "1")), ("answer", ("to", "1"))] {
+        let form = [("key", key.as_str()), field, ("text", "x")];
+        let (status, _) = mallory.post(&format!("{page}/{what}"), &form).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let mut alice = Browser::sign_in(&w, 1, "alice").await;
+    assert!(alice.get(&page).await.2.contains("src/secret.rs"));
+
+    // GitHub hasn't confirmed anything for a day
+    let long_ago = Some(1000);
+    let user = w.admin.members_of(id).unwrap()[0].id;
+    let mut store = Store::open(&w._dir.path().join("t.db"), Limits::default()).unwrap();
+    store.set_access(id, user, long_ago).unwrap();
+    assert_eq!(alice.get(&page).await.0, StatusCode::NOT_FOUND);
+    assert!(!alice.get("/").await.2.contains(&page));
+}
+
+#[tokio::test]
+async fn text_from_agents_stays_text() {
+    let w = world().await;
+    let (alice, bob, id) = team(&w).await;
+    let bad = "<script>alert(1)</script>\"'><img src=x>";
+    take(&w, &bob, id, bad, "src/<b>.rs", bad).await;
+    let details = json!({"kind": "request", "to": "alice", "branch": bad, "commit": bad});
+    let body = json!({"agent": bad, "session": "main", "type": "contact", "text": bad,
+                      "paths": ["<i>x</i>"], "details": details});
+    say(&w, &bob, id, body).await;
+    let body = json!({"agent": bad, "session": "main", "type": "git", "text": bad,
+                      "details": {"action": "push", "branch": "<u>"}});
+    say(&w, &alice, id, body).await;
+
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (_, _, page) = b.get(&format!("/projects/{id}")).await;
+    assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    for tag in ["<script>alert", "<img", "<i>", "<u>", "<b>.rs"] {
+        assert!(!page.contains(tag), "{tag}");
+    }
+    let res = w.http.get(&w.url).send().await.unwrap();
+    let policy = res.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.starts_with("default-src 'none'") && !policy.contains("unsafe"));
+}
+
+#[tokio::test]
+async fn release_and_answer_from_the_website() {
+    let w = world().await;
+    let (alice, bob, id) = team(&w).await;
+    take(&w, &alice, id, "ally", "src/a.rs", "mine").await;
+    take(&w, &bob, id, "bobby", "src/b.rs", "his").await;
+    let locks = w.admin.active_locks(id, 0).unwrap();
+    let (page, release) = (format!("/projects/{id}"), format!("/projects/{id}/release"));
+
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let key = b.key().await;
+    let old = b.get(&format!("{page}/stamp")).await.2;
+    let his = locks[1].id.to_string();
+    b.post(&release, &[("key", &key), ("lock", &his)]).await;
+    assert_eq!(w.admin.active_locks(id, 0).unwrap().len(), 2);
+    let (status, _) = b.post(&release, &[("key", "x")]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    b.post(&release, &[("key", &key)]).await;
+    let left = w.admin.active_locks(id, 0).unwrap();
+    assert_eq!((left.len(), left[0].path.as_str()), (1, "src/b.rs"));
+    assert_ne!(b.get(&format!("{page}/stamp")).await.2, old);
+
+    let body = json!({"agent": "bobby", "session": "main", "type": "contact",
+        "text": "may I have a.rs?", "details": {"kind": "request", "to": "Ally"}});
+    let asked = say(&w, &bob, id, body).await;
+    assert!(b.get("/").await.2.contains("1 message to answer"));
+    assert!(b.get(&page).await.2.contains("may I have a.rs?"));
+    let (answer, to) = (format!("{page}/answer"), asked.to_string());
+    let form = |decision| [("key", key.as_str()), ("to", to.as_str()), decision];
+    let (status, _) = b.post(&answer, &form(("decision", "maybe"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let approve = form(("decision", "approved"));
+    assert_eq!(b.post(&answer, &approve).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(b.post(&answer, &approve).await.0, StatusCode::NOT_FOUND);
+    assert!(!b.get("/").await.2.contains("to answer"));
+
+    // what bob's agent gets
+    let url = format!("{}/v1/projects/{id}/events?after={asked}", w.url);
+    let got = w.http.get(url).bearer_auth(&bob).send().await.unwrap();
+    let got: Value = got.json().await.unwrap();
+    let e = &got["events"][0];
+    assert_eq!((&e["type"], &e["to"]), (&json!("contact"), &json!("bobby")));
+    assert_eq!(
+        (&e["user"], &e["agent"]),
+        (&json!("alice"), &json!("alice"))
+    );
+    assert_eq!(
+        (&e["kind"], &e["decision"]),
+        (&json!("answer"), &json!("approved"))
+    );
+    assert_eq!(
+        (&e["reply_to"], &e["text"]),
+        (&json!(asked), &json!("Approved."))
+    );
+    assert!(!b.get("/pcs").await.2.contains("website"));
+}
+
+#[tokio::test]
+async fn export_and_delete() {
+    let w = world().await;
+    let (alice, bob, id) = team(&w).await;
+    take(&w, &alice, id, "ally", "src/a.rs", "alice's reason").await;
+    take(&w, &bob, id, "bobby", "src/b.rs", "bob's reason").await;
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let key = b.key().await;
+    let (_, _, data) = b.get("/account/export").await;
+    assert!(data.contains("alice's reason") && !data.contains("bob's reason"));
+    assert!(!data.contains("token"));
+
+    let wrong = [("key", key.as_str()), ("name", "bob")];
+    assert_eq!(
+        b.post("/account/delete", &wrong).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(w.can_use(&alice, id).await);
+    let right = [("key", key.as_str()), ("name", "@Alice")];
+    assert_eq!(b.post("/account/delete", &right).await.0, StatusCode::OK);
+    assert!(!w.can_use(&alice, id).await && w.can_use(&bob, id).await);
+    assert!(b.get("/").await.2.contains("Sign in with GitHub"));
+    let mut bob = Browser::sign_in(&w, 2, "bob").await;
+    let (_, _, page) = bob.get(&format!("/projects/{id}")).await;
+    assert!(page.contains("src/b.rs") && !page.contains("src/a.rs"));
+}
+
+#[tokio::test]
+async fn older_activity_has_its_own_page() {
+    let w = world().await;
+    let (alice, _, id) = team(&w).await;
+    for i in 0..45 {
+        let body = json!({"agent": "ally", "session": "main", "type": "plan", "text": format!("step-{i}.")});
+        say(&w, &alice, id, body).await;
+    }
+    let mut b = Browser::sign_in(&w, 1, "alice").await;
+    let (_, _, page) = b.get(&format!("/projects/{id}")).await;
+    assert!(page.contains("step-44.") && page.contains("step-5.") && !page.contains("step-4."));
+    let at = page.find("?before=").unwrap();
+    let older = page[at..].split('"').next().unwrap();
+    let (_, _, page) = b.get(&format!("/projects/{id}{older}")).await;
+    assert!(page.contains("step-4.") && page.contains("step-0.") && !page.contains("step-5."));
+    assert!(!page.contains("Show earlier"));
 }

@@ -424,11 +424,11 @@ impl Store {
     }
 }
 
-const EVENT_SELECT: &str =
+pub(crate) const EVENT_SELECT: &str =
     "SELECT e.id, e.type, u.login, p.name, p.id, e.agent, e.session, e.ts, e.body
   FROM events e JOIN pcs p ON p.id = e.pc_id JOIN users u ON u.id = p.user_id";
 
-fn event_row(r: &Row<'_>) -> rusqlite::Result<Event> {
+pub(crate) fn event_row(r: &Row<'_>) -> rusqlite::Result<Event> {
     let body: String = r.get(8)?;
     Ok(Event {
         id: r.get(0)?,
@@ -443,7 +443,7 @@ fn event_row(r: &Row<'_>) -> rusqlite::Result<Event> {
     })
 }
 
-fn select_locks(conn: &Connection, project: i64, now: i64) -> Result<Vec<Lock>> {
+pub(crate) fn select_locks(conn: &Connection, project: i64, now: i64) -> Result<Vec<Lock>> {
     let mut st = conn.prepare_cached(
         "SELECT l.id, l.path, l.reason, u.login, p.name, p.id, l.agent, l.session,
                 l.created_at, l.expires_at
@@ -467,7 +467,7 @@ fn select_locks(conn: &Connection, project: i64, now: i64) -> Result<Vec<Lock>> 
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn insert_event(
+pub(crate) fn insert_event(
     tx: &Transaction<'_>,
     project: i64,
     who: Actor<'_>,
@@ -512,7 +512,7 @@ fn insert_event(
 }
 
 /// Over the limit, drops the oldest history down to 90% of it. Active locks are never touched.
-fn prune(tx: &Transaction<'_>, project: i64, limit: i64) -> Result<()> {
+pub(crate) fn prune(tx: &Transaction<'_>, project: i64, limit: i64) -> Result<()> {
     let used: i64 = tx.query_row(
         "SELECT history_bytes FROM projects WHERE id = ?1",
         params![project],
@@ -564,7 +564,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn object(v: Value) -> Map<String, Value> {
+pub(crate) fn object(v: Value) -> Map<String, Value> {
     match v {
         Value::Object(m) => m,
         _ => Map::new(),

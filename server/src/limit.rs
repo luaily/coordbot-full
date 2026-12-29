@@ -23,6 +23,8 @@ pub enum Kind {
     Code,
     /// Asking for a repository's project, per account.
     Join,
+    /// Changes and downloads on the dashboard, per account.
+    Dashboard,
 }
 
 impl Kind {
@@ -35,6 +37,7 @@ impl Kind {
             Kind::Poll => (60.0, 2.0),
             Kind::Code => (10.0, 1.0 / 60.0),
             Kind::Join => (20.0, 0.2),
+            Kind::Dashboard => (30.0, 0.5),
         }
     }
 }

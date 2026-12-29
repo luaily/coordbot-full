@@ -1,6 +1,6 @@
 # coordbot-server
 
-The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, and sign-in with GitHub. **Don't expose it to the internet yet:** deployment (build step 5) isn't done.
+The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, sign-in with GitHub, and the website with everyone's dashboard. The pages' styles, script and fonts are in `web/` and end up inside the binary. **Don't expose it to the internet yet:** deployment (build step 5) isn't done.
 
 ## Build and test
 

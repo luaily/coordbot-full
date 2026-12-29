@@ -1,9 +1,9 @@
-//! The pages a person sees: sign in with GitHub, approve a PC, see and revoke PCs.
+//! The website's frame, the public page, signing in with GitHub, and approving a PC.
+//! The signed-in pages are in `dashboard.rs`.
 //!
 //! Every change is a POST that must come from our own page (Origin) with the session's form key.
 
-use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::{Form, FromRequestParts, Query, State};
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode};
@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 use crate::accounts::{clean_code, User, SESSION_S};
 use crate::api::{now, ApiError, AppState};
+use crate::dashboard;
 use crate::github::GitHub;
 use crate::limit::{caller, Kind};
 use crate::store::{hex, random_hex};
@@ -49,7 +50,7 @@ impl SignIn {
         }
     }
 
-    fn set_cookie(&self, name: &str, value: &str, seconds: i64) -> HeaderValue {
+    pub(crate) fn set_cookie(&self, name: &str, value: &str, seconds: i64) -> HeaderValue {
         let secure = if self.url.starts_with("https://") {
             "; Secure"
         } else {
@@ -77,19 +78,28 @@ impl SignIn {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(home))
+        .route("/about", get(about))
         .route("/style.css", get(style))
+        .route("/app.js", get(script))
+        .route("/logo.svg", get(logo))
+        .route("/roboto.woff2", get(roboto))
+        .route("/roboto-mono.woff2", get(roboto_mono))
         .route("/login", get(login))
         .route("/callback", get(callback))
         .route("/logout", post(logout))
         .route("/connect", post(connect))
         .route("/connect/approve", post(approve))
         .route("/connect/refuse", post(refuse))
-        .route("/pcs/revoke", post(revoke))
+        .merge(dashboard::routes())
 }
+
+/// Where people get the source of the running version, as the AGPL asks of a network service.
+/// Whoever runs a changed version points `repository` in Cargo.toml at their own.
+pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 
 // ---------- pages ----------
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -104,20 +114,66 @@ fn esc(s: &str) -> String {
     out
 }
 
-fn page(status: StatusCode, who: Option<&Signed>, body: &str) -> Response {
-    let account = who.map_or(String::new(), |s| {
-        format!(
-            r#"<form method="post" action="/logout" class="row">{}<span class="dim">@{}</span>
-<button class="quiet">Sign out</button></form>"#,
-            s.key_field(),
-            esc(&s.user.login)
-        )
-    });
+const LOGO: &str = r##"<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="none" stroke="#ff4800" stroke-width="3" d="M7 13V7h6M19 7h6v6M25 19v6h-6M13 25H7v-6"/><path fill="#fff" d="M12 12h8v8h-8z"/></svg>"##;
+
+/// Changes when a file does, so browsers can keep the old one for long.
+static VERSION: LazyLock<String> = LazyLock::new(|| {
+    let mut all = Sha256::new();
+    all.update(include_str!("../web/style.css"));
+    all.update(include_str!("../web/app.js"));
+    hex(&all.finalize())[..12].to_string()
+});
+
+/// The signed-in pages in the menu.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Projects,
+    Pcs,
+    Account,
+    None,
+}
+
+pub(crate) fn page(
+    status: StatusCode,
+    who: Option<&Signed>,
+    tab: Tab,
+    title: &str,
+    body: &str,
+) -> Response {
+    let menu = if who.is_some() {
+        [
+            ("/", "Projects", Tab::Projects),
+            ("/pcs", "PCs", Tab::Pcs),
+            ("/account", "Account", Tab::Account),
+        ]
+        .map(|(to, name, t)| {
+            let here = if t == tab {
+                r#" aria-current="page""#
+            } else {
+                ""
+            };
+            format!(r#"<a href="{to}"{here}>{name}</a>"#)
+        })
+        .concat()
+    } else {
+        format!(r#"<a href="{SOURCE}">Source</a><a class="button" href="/login">Sign in</a>"#)
+    };
+    let class = if who.is_some() { "private" } else { "public" };
+    let version = &*VERSION;
     let html = format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>coordbot</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="/style.css"></head><body><main>
-<header><strong>coordbot</strong>{account}</header>{body}</main></body></html>"#
+        r##"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#000000">
+<link rel="icon" href="/logo.svg"><link rel="preload" href="/roboto.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v={version}"><script src="/app.js?v={version}" defer></script></head>
+<body class="{class}"><header class="top"><div class="wrap"><a class="logo" href="/" aria-label="coordbot, start page">{LOGO}<span>coordbot</span></a>
+<nav class="nav" aria-label="Main">{menu}</nav></div></header><main>{body}</main>
+<footer class="foot wrap"><div class="panel"><span class="logo">{LOGO}<span>coordbot</span></span>
+<p>Keeps AI coding agents that share a repository from overwriting each other.</p>
+<p class="small dim">Copyright 2026 luaily and contributors. Free software under the GNU AGPL, version 3 or later, without any warranty.</p></div>
+<nav aria-label="More"><div><h2>coordbot</h2><ul><li><a href="/about">What it does</a></li><li><a href="/about#setup">Set it up</a></li></ul></div>
+<div><h2>Source</h2><ul><li><a href="{SOURCE}">This server and its client</a></li><li><a href="https://github.com/luaily/ClaudeCoordbot">coordbot minimal</a></li>
+<li><a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPLv3 license</a></li></ul></div></nav></footer></body></html>"##,
+        title = esc(title),
     );
     (status, headers(), Html(html)).into_response()
 }
@@ -126,7 +182,8 @@ fn headers() -> [(header::HeaderName, &'static str); 6] {
     [
         (
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; \
+             img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
         ),
         (header::X_FRAME_OPTIONS, "DENY"),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -137,17 +194,27 @@ fn headers() -> [(header::HeaderName, &'static str); 6] {
     ]
 }
 
-fn message(status: StatusCode, who: Option<&Signed>, title: &str, text: &str) -> Response {
+pub(crate) fn message(
+    status: StatusCode,
+    who: Option<&Signed>,
+    title: &str,
+    text: &str,
+) -> Response {
     let body = format!(
-        r#"<h1>{}</h1><p>{}</p><p><a href="/">Back to the start page</a></p>"#,
+        r#"<div class="wrap app"><div class="narrow"><h1>{}</h1><p>{}</p>
+<div class="buttons"><a class="button dark" href="/">Back to the start page</a></div></div></div>"#,
         esc(title),
         esc(text)
     );
-    page(status, who, &body)
+    page(status, who, Tab::None, title, &body)
 }
 
 /// An error as a page instead of JSON.
-struct PageError(StatusCode, &'static str, String);
+pub(crate) struct PageError(
+    pub(crate) StatusCode,
+    pub(crate) &'static str,
+    pub(crate) String,
+);
 
 impl IntoResponse for PageError {
     fn into_response(self) -> Response {
@@ -161,14 +228,14 @@ impl From<ApiError> for PageError {
     }
 }
 
-type Page = Result<Response, PageError>;
+pub(crate) type Page = Result<Response, PageError>;
 
-fn too_many() -> PageError {
+pub(crate) fn too_many() -> PageError {
     let text = "Wait a few minutes, then try again.".to_string();
     PageError(StatusCode::TOO_MANY_REQUESTS, "Too many tries", text)
 }
 
-fn sign_in_of(state: &AppState) -> Result<&SignIn, PageError> {
+pub(crate) fn sign_in_of(state: &AppState) -> Result<&SignIn, PageError> {
     state.sign_in.as_ref().ok_or_else(|| {
         let text = "This server has no GitHub App set up yet.".to_string();
         PageError(StatusCode::NOT_FOUND, "Sign-in is off", text)
@@ -178,8 +245,8 @@ fn sign_in_of(state: &AppState) -> Result<&SignIn, PageError> {
 // ---------- who is asking ----------
 
 /// A signed-in browser.
-struct Signed {
-    user: User,
+pub(crate) struct Signed {
+    pub(crate) user: User,
     token: String,
 }
 
@@ -189,7 +256,7 @@ impl Signed {
         hex(&Sha256::digest(format!("form:{}", self.token)))
     }
 
-    fn key_field(&self) -> String {
+    pub(crate) fn key_field(&self) -> String {
         format!(
             r#"<input type="hidden" name="key" value="{}">"#,
             self.form_key()
@@ -209,7 +276,7 @@ impl Signed {
         Ok(user.map(|user| Signed { user, token }))
     }
 
-    fn check(&self, key: &str) -> Result<(), PageError> {
+    pub(crate) fn check(&self, key: &str) -> Result<(), PageError> {
         if key == self.form_key() {
             return Ok(());
         }
@@ -219,6 +286,21 @@ impl Signed {
             "This form is out of date",
             text,
         ))
+    }
+}
+
+/// For pages to look at: anyone signed out is sent to the public page.
+pub(crate) struct Viewer(pub(crate) Signed);
+
+impl FromRequestParts<AppState> for Viewer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Response> {
+        match Signed::find(state, &parts.headers).await {
+            Ok(Some(me)) => Ok(Viewer(me)),
+            Ok(None) => Err(Redirect::to("/").into_response()),
+            Err(e) => Err(PageError::from(e).into_response()),
+        }
     }
 }
 
@@ -242,90 +324,79 @@ impl FromRequestParts<AppState> for Signed {
 
 // ---------- handlers ----------
 
-async fn style() -> impl IntoResponse {
-    let kind = [
-        (header::CONTENT_TYPE, "text/css"),
-        (header::CACHE_CONTROL, "max-age=3600"),
+fn asset(kind: &'static str, content: impl IntoResponse) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CACHE_CONTROL, "public, max-age=604800"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
     ];
-    (kind, include_str!("style.css"))
+    (headers, content).into_response()
+}
+
+async fn style() -> Response {
+    asset("text/css", include_str!("../web/style.css"))
+}
+
+async fn script() -> Response {
+    asset("text/javascript", include_str!("../web/app.js"))
+}
+
+async fn logo() -> Response {
+    asset("image/svg+xml", include_str!("../web/logo.svg"))
+}
+
+async fn roboto() -> Response {
+    asset("font/woff2", include_bytes!("../web/roboto.woff2"))
+}
+
+async fn roboto_mono() -> Response {
+    asset("font/woff2", include_bytes!("../web/roboto-mono.woff2"))
 }
 
 async fn home(State(state): State<AppState>, headers: HeaderMap) -> Page {
-    let gh = &sign_in_of(&state)?.github;
-    let Some(me) = Signed::find(&state, &headers).await? else {
-        let body = r#"<h1>Keep your team's AI agents out of each other's way</h1>
-<p>Sign in to connect a PC or to see the ones you connected.</p>
-<p><a class="button" href="/login">Sign in with GitHub</a></p>
-<p class="dim">coordbot learns your GitHub name and which repositories using coordbot you can push to.
-It can't read your code.</p>"#;
-        return Ok(page(StatusCode::OK, None, body));
-    };
-    let user = me.user.id;
-    let (pcs, projects) = state
-        .db(move |s, _| Ok((s.pcs_of(user)?, s.projects_of(user)?)))
-        .await?;
-    let key = me.key_field();
-    let mut body = format!(
-        r#"<h1>Connect a PC</h1>
-<p>Run <code>coordbot connect</code> on it, then type the code it shows.</p>
-<form method="post" action="/connect">{key}<label for="code">Code</label><div class="row">
-<input id="code" name="code" required maxlength="12" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX">
-<button>Continue</button></div></form><h2>Your PCs</h2>"#
-    );
-    if pcs.is_empty() {
-        body.push_str(r#"<p class="dim">None yet.</p>"#);
-    } else {
-        body.push_str("<ul>");
-        for pc in pcs {
-            let used = pc
-                .last_used_at
-                .map_or("never used".into(), |t| format!("last used {}", ago(t)));
-            let _ = write!(
-                body,
-                r#"<li><span>{}<small>connected {}, {used}</small></span>
-<form method="post" action="/pcs/revoke">{key}<input type="hidden" name="pc" value="{}">
-<button class="quiet bad" aria-label="Revoke {}">Revoke</button></form></li>"#,
-                esc(&pc.name),
-                ago(pc.created_at),
-                pc.id,
-                esc(&pc.name)
-            );
-        }
-        body.push_str("</ul>");
+    match Signed::find(&state, &headers).await? {
+        Some(me) => dashboard::projects(&state, &me).await,
+        None => Ok(public(&state, None)),
     }
-    body.push_str("<h2>Your projects</h2>");
-    if projects.is_empty() {
-        body.push_str(
-            r#"<p class="dim">None yet. Run <code>coordbot connect</code> inside a project folder.</p>"#,
-        );
-    } else {
-        body.push_str("<ul>");
-        for p in projects {
-            let _ = write!(
-                body,
-                "<li>{}</li>",
-                esc(p["name"].as_str().unwrap_or_default())
-            );
-        }
-        body.push_str("</ul>");
-    }
-    let _ = write!(
-        body,
-        r#"<p><a href="{}">Add coordbot to a repository on GitHub</a></p>"#,
-        esc(&gh.install_url())
-    );
-    Ok(page(StatusCode::OK, Some(&me), &body))
 }
 
-fn ago(t: i64) -> String {
-    let s = (now() - t).max(0);
-    let (n, unit) = match s {
-        0..=89 => return "just now".into(),
-        90..=5399 => (s / 60, "minute"),
-        5400..=172_799 => (s / 3600, "hour"),
-        _ => (s / 86400, "day"),
+async fn about(State(state): State<AppState>, headers: HeaderMap) -> Page {
+    let me = Signed::find(&state, &headers).await?;
+    Ok(public(&state, me.as_ref()))
+}
+
+fn public(state: &AppState, who: Option<&Signed>) -> Response {
+    let url = state.sign_in.as_ref().map(|s| s.url.as_str());
+    let (start, label) = match who {
+        Some(_) => ("/", "Open your projects"),
+        None => ("/login", "Sign in with GitHub"),
     };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    let body = include_str!("../web/landing.html")
+        .replace("{source}", SOURCE)
+        .replace("{url}", &esc(url.unwrap_or("https://your-server")))
+        .replace("{start}", start)
+        .replace("{start_label}", label);
+    let title = "coordbot: one file, one agent";
+    page(StatusCode::OK, who, Tab::None, title, &body)
+}
+
+pub(crate) fn ago(t: i64) -> String {
+    let s = (now() - t).max(0);
+    if s < 90 {
+        "just now".into()
+    } else {
+        format!("{} ago", span(s))
+    }
+}
+
+/// A length of time in its biggest unit: "3 hours".
+pub(crate) fn span(seconds: i64) -> String {
+    let (n, unit) = match seconds.max(60) {
+        s @ ..=5399 => (s / 60, "minute"),
+        s @ 5400..=172_799 => (s / 3600, "hour"),
+        s => (s / 86400, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Sends the browser to GitHub. The cookie ties the answer to this browser.
@@ -430,19 +501,25 @@ async fn connect(State(state): State<AppState>, me: Signed, Form(f): Form<CodeFo
         return Ok(no_such_code(&me));
     };
     let body = format!(
-        r#"<h1>Connect "{}"?</h1><p>It asked {}. It will act as @{} in every project you can push to.</p>
+        r#"<div class="wrap app"><div class="narrow"><h1>Connect "{}"?</h1><p>It asked {}. It will act as @{} in every project you can push to.</p>
 <p class="note">Only continue if you ran <code>coordbot connect</code> yourself, on this PC, just now.
 If someone sent you this code, refuse it.</p>
-<div class="row"><form method="post" action="/connect/approve">{key}<input type="hidden" name="code" value="{code}">
-<button>Connect this PC</button></form>
+<div class="buttons"><form method="post" action="/connect/approve">{key}<input type="hidden" name="code" value="{code}">
+<button class="button">Connect this PC</button></form>
 <form method="post" action="/connect/refuse">{key}<input type="hidden" name="code" value="{code}">
-<button class="quiet">Refuse</button></form></div>"#,
+<button class="button dark">Refuse</button></form></div></div></div>"#,
         esc(&pc.name),
         ago(pc.created_at),
         esc(&me.user.login),
         key = me.key_field(),
     );
-    Ok(page(StatusCode::OK, Some(&me), &body))
+    Ok(page(
+        StatusCode::OK,
+        Some(&me),
+        Tab::Pcs,
+        "Connect a PC",
+        &body,
+    ))
 }
 
 fn no_such_code(me: &Signed) -> Response {
@@ -483,19 +560,4 @@ async fn refuse(State(state): State<AppState>, me: Signed, Form(f): Form<CodeFor
     state.db(move |s, _| Ok(s.refuse_pairing(&code)?)).await?;
     let text = "That PC has no access to your account.";
     Ok(message(StatusCode::OK, Some(&me), "Refused", text))
-}
-
-#[derive(Deserialize)]
-struct RevokeForm {
-    key: String,
-    pc: i64,
-}
-
-async fn revoke(State(state): State<AppState>, me: Signed, Form(f): Form<RevokeForm>) -> Page {
-    me.check(&f.key)?;
-    let user = me.user.id;
-    state
-        .db(move |s, _| Ok(s.revoke_own_pc(user, f.pc, now())?))
-        .await?;
-    Ok(Redirect::to("/").into_response())
 }

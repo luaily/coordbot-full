@@ -34,7 +34,7 @@ const MAX_EVENTS: i64 = 200;
 #[derive(Clone)]
 pub struct AppState {
     store: Arc<Mutex<Store>>,
-    lobbies: Lobbies,
+    pub(crate) lobbies: Lobbies,
     /// How often a live connection is pinged and its access checked again.
     heartbeat: Duration,
     pub(crate) limits: Arc<Limiter>,
@@ -265,7 +265,7 @@ fn check_field(name: &str, value: &str, max: usize) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn check_text(text: &str) -> Result<(), ApiError> {
+pub(crate) fn check_text(text: &str) -> Result<(), ApiError> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(ApiError::bad(format!(
             "text is too long (max {MAX_TEXT_BYTES} bytes)"
@@ -655,7 +655,7 @@ async fn list_events(
     Ok(axum::Json(json!({"ok": true, "events": events})))
 }
 
-fn publish(lobbies: &Lobbies, project: i64, event: &Event) {
+pub(crate) fn publish(lobbies: &Lobbies, project: i64, event: &Event) {
     lobbies.publish(
         project,
         &json!({"kind": "event", "event": event}).to_string(),

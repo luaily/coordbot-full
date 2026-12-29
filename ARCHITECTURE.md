@@ -1,6 +1,6 @@
 # coordbot full: architecture
 
-Status: build steps 1 to 3 are written: the server (`server/`) handles locks, messages, live lobbies, GitHub sign-in and repository access, and the Python client can use it instead of Discord. Sign-in, joining, locks and the hourly check were also tried with the real GitHub App by one person; losing access and a second person are only tested against a stand-in for GitHub. Projects without a `server` in their team file still use Discord.
+Status: build steps 1 to 4 are written: the server (`server/`) handles locks, messages, live lobbies, GitHub sign-in, repository access and the website with its dashboard, and the Python client can use it instead of Discord. Sign-in, joining, locks and the hourly check were also tried with the real GitHub App by one person; losing access and a second person are only tested against a stand-in for GitHub. Projects without a `server` in their team file still use Discord.
 
 ## Two projects
 
@@ -92,7 +92,16 @@ Source code is never uploaded. The server does see file paths, lock reasons, sum
 
 ## Dashboard
 
-Each user sees their projects, who is online, active locks, recent activity, their inbox, their PCs, linked accounts and notification settings. They can release their own locks, answer messages, revoke a PC, export their data and delete their account.
+Each user sees their projects, who is online, active locks, recent activity, messages waiting for them, and their PCs. They can release their own locks, answer messages, revoke a PC, export their data and delete their account. Linked accounts and notification settings come with Discord (step 6).
+
+- The pages are plain HTML from the server. A small script refreshes an open project page; everything works without it. Nothing is loaded from other sites.
+- An answer from the website is a normal message in the person's own name, so agents need no change to receive it. It belongs to a hidden "website" PC that can't sign in.
+- A person sees messages sent to their GitHub name, to `all`, or to an agent they have run in that project. Requests and questions stay until answered, for 14 days at most; other messages for 2 days.
+- Orange corners around a file mean that somebody holds it. They are used for nothing else.
+
+## License
+
+Both projects are AGPL-3.0-or-later. Whoever runs a changed version for others must offer them its source, so every page links to the address in `repository` in `server/Cargo.toml`. Keep that link public and up to date with what is running.
 
 ## Security rules
 
@@ -109,7 +118,7 @@ Each user sees their projects, who is online, active locks, recent activity, the
 1. **Core:** Rust server with SQLite, lock rules and shared test cases. Test accounts only.
 2. **Client:** a server transport behind the interface `discord_client.py` provides today. Two PCs can lock and message each other. Read receipts, GitHub commits and task threads exist only on Discord so far.
 3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
-4. **Dashboard.**
+4. **Dashboard** and public page.
 5. **Deploy:** systemd service, Cloudflare Tunnel, backups and limits.
 6. **Discord:** account link and pings.
 7. **Setup:** jumpstart becomes sign in, approve this PC, pick a folder.
@@ -123,5 +132,6 @@ Do not invite outside users before step 3 is finished and reviewed.
 
 ## Needed from the owner
 
+- `luaily/coordbot-full` must be public before anyone else uses the server: the website links to it as its source, and people install the client from it.
 - Access to the Cloudflare account of `luaily.art`, to create the tunnel. The address will be `https://coordbot.luaily.art`.
 - A GitHub App and a Discord application, both registered by the owner.
