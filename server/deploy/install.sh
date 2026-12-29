@@ -9,7 +9,7 @@ from="$(cd "$(dirname "$0")" && pwd)"
 base=/opt/coordbot
 data=/var/lib/coordbot
 db="$data/coordbot.db"
-saved="$data/before-deploy.db"
+saved="$data/before-deploy"
 as_coordbot() { runuser -u coordbot -- "$@"; }
 
 getent passwd coordbot >/dev/null ||
@@ -33,36 +33,46 @@ answers() {
 }
 
 before="$(readlink "$base/current" || true)"
+go_back() { # whatever went wrong after the server was stopped
+  trap - EXIT
+  echo "coordbot $version could not be installed. The server's last messages:" >&2
+  journalctl -u coordbot -n 15 --no-pager -o cat >&2
+  systemctl stop coordbot || true
+  if [ -z "$before" ]; then
+    echo "There is no earlier version to go back to." >&2
+    exit 1
+  fi
+  ln -sfn "$before" "$base/current"
+  if [ -n "$switched" ] && [ -n "$copy" ]; then
+    rm -f "$db-wal" "$db-shm"
+    as_coordbot cp "$copy" "$db"
+  fi
+  systemctl start coordbot || true
+  if answers; then
+    echo "Went back to $(basename "$before")." >&2
+  else
+    echo "The earlier version doesn't answer either." >&2
+  fi
+  exit 1
+}
+copy=""
+switched=""
+trap go_back EXIT
 systemctl stop coordbot 2>/dev/null || true
-rm -f "$saved"
 if [ -e "$db" ]; then
-  # Every change is folded into the file first, so the copy is complete.
-  as_coordbot env COORDBOT_DB="$db" "$before/coordbot-server" backup "$data/backups" >/dev/null
-  as_coordbot cp "$(ls "$data"/backups/coordbot-*.db | tail -1)" "$saved"
+  # In its own folder, so deployments don't push out the daily copies.
+  install -d -m 0700 -o coordbot -g coordbot "$saved"
+  rm -f "$saved"/*.db
+  copy="$(as_coordbot env COORDBOT_DB="$db" "$before/coordbot-server" backup "$saved")"
 fi
+switched=yes
 ln -sfn "$base/releases/$version" "$base/current"
 systemctl enable -q coordbot coordbot-backup.timer coordbot-tunnel
 systemctl start coordbot coordbot-backup.timer
+answers || exit 1
+trap - EXIT
 
-if answers; then
-  rm -f "$saved"
-  # shellcheck disable=SC2012 # the names are our own
-  ls -1dt "$base"/releases/* | { grep -vxF "$(readlink "$base/current")" || true; } | tail -n +3 | xargs -r rm -r --
-  echo "coordbot $version is running."
-  exit 0
-fi
-echo "coordbot $version doesn't answer. Its last messages:" >&2
-journalctl -u coordbot -n 15 --no-pager -o cat >&2
-systemctl stop coordbot
-if [ -z "$before" ]; then
-  echo "There is no earlier version to go back to." >&2
-  exit 1
-fi
-ln -sfn "$before" "$base/current"
-if [ -e "$saved" ]; then
-  rm -f "$db-wal" "$db-shm"
-  mv "$saved" "$db"
-fi
-systemctl start coordbot
-answers && echo "Went back to $(basename "$before")." >&2 || echo "The earlier version doesn't answer either." >&2
-exit 1
+# Keep the running version and the two before it.
+# shellcheck disable=SC2012 # the names are our own
+ls -1dt "$base"/releases/* | { grep -vxF "$base/releases/$version" || true; } | tail -n +3 | xargs -r rm -r --
+echo "coordbot $version is running."
