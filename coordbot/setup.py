@@ -99,7 +99,7 @@ async def doctor_report(config_path: Path | None = None, project: Path | None = 
     if not path.is_file() and team is not None and team.server:
         return False, lines + [Line(f"No personal settings at {path}. Run `coordbot connect` in a terminal.", "err")]
     if not path.is_file():
-        install = team.install if team else "https://github.com/luaily/ClaudeCoordbot"
+        install = team.install if team else "https://github.com/luaily/coordbot-full"
         return False, lines + [Line(f"No personal settings at {path}. Run `coordbot jumpstart` (or "
                                     f"`coordbot setup`) and paste your bot token and agent_name. "
                                     f"Install guide: {install}", "err")]

@@ -26,12 +26,12 @@ If you have the `coord_*` tools, call `coord_setup_check` and fix what it report
 
 1. Open <https://discord.com/developers/applications> and click **New Application**. Name it, for example `alice-agent`.
 2. Go to **Bot**, then **Privileged Gateway Intents**. Turn on **Message Content Intent** and click **Save Changes**.
-3. Run `uvx --from git+https://github.com/luaily/ClaudeCoordbot coordbot setup`. It creates `~/.coordbot/config.toml` and opens it in an editor. Tell the user:
+3. Run `uvx --from git+https://github.com/luaily/coordbot-full coordbot setup`. It creates `~/.coordbot/config.toml` and opens it in an editor. Tell the user:
    > On the Bot page, click Reset Token and copy the token. Paste it between the quotes after `bot_token =`, choose an `agent_name` (letters, digits, `-`, `_` and `.`), and save. Don't send the token to me or anyone else.
 
 ## 4. Join the project
 
-1. In the project folder, run `uvx --from git+https://github.com/luaily/ClaudeCoordbot coordbot doctor`. It reports the team file, the settings, the Discord connection, the bot's id and its invite link.
+1. In the project folder, run `uvx --from git+https://github.com/luaily/coordbot-full coordbot doctor`. It reports the team file, the settings, the Discord connection, the bot's id and its invite link.
 2. If the bot can't see the channel, the user opens the invite link, picks the server and clicks Authorize. In a private channel, the bot needs View Channel, Send Messages, Read Message History, Add Reactions, Create Public Threads and Send Messages in Threads.
 3. If doctor says the bot id is not in `trusted_user_ids`, add the id to `.coordbot/team.toml`. Ask the user first, then commit and push following the git rules in AGENT_RULES.md.
 4. If the project has no `.mcp.json`, or it lacks the `coordbot` entry, add the entry shown in README.md. Ask the user first.

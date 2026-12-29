@@ -33,7 +33,7 @@ APP_URL = "https://discord.com/api/v10/applications/@me"
 ADD_REDIRECT_FRAGMENT = "#:~:text=you%20enter%20here.-,Add%20Redirect,-OAuth2%20URL%20Generator"
 MESSAGE_CONTENT_FLAGS = (1 << 18) | (1 << 19)  # GATEWAY_MESSAGE_CONTENT (+ _LIMITED)
 TOTAL = 6
-MCP_ENTRY = {"command": "uvx", "args": ["--from", "git+https://github.com/luaily/ClaudeCoordbot", "coordbot", "mcp"]}
+MCP_ENTRY = {"command": "uvx", "args": ["--from", "git+https://github.com/luaily/coordbot-full", "coordbot", "mcp"]}
 
 
 class JumpstartProblem(Exception):

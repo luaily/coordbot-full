@@ -30,7 +30,7 @@ from .config import Member
 AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 TOKEN_URL = "https://discord.com/api/v10/oauth2/token"
 ME_URL = "https://discord.com/api/v10/users/@me"
-USER_AGENT = "coordbot (https://github.com/luaily/ClaudeCoordbot)"
+USER_AGENT = "coordbot (https://github.com/luaily/coordbot-full)"
 
 
 class LinkProblem(Exception):

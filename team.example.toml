@@ -26,7 +26,7 @@ trusted_webhook_ids = []
 required = true
 
 # Where teammates get coordbot.
-install = "https://github.com/luaily/ClaudeCoordbot"
+install = "https://github.com/luaily/coordbot-full"
 
 # Haiku reviews (both optional, both off unless you set them to true). Set them with
 # `coordbot haiku defense on|off` and `coordbot haiku preflight on|off`, then commit this file.

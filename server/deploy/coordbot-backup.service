@@ -1,0 +1,23 @@
+[Unit]
+Description=Copy the coordbot database
+
+[Service]
+Type=oneshot
+User=coordbot
+Group=coordbot
+Environment=COORDBOT_DB=/var/lib/coordbot/coordbot.db
+ExecStart=/opt/coordbot/current/coordbot-server backup /var/lib/coordbot/backups
+StateDirectory=coordbot coordbot/backups
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=200M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictSUIDSGID=yes

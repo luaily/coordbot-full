@@ -1,6 +1,6 @@
 # coordbot-server
 
-The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, sign-in with GitHub, and the website with everyone's dashboard. The pages' styles, script and fonts are in `web/` and end up inside the binary. **Don't expose it to the internet yet:** deployment (build step 5) isn't done.
+The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, sign-in with GitHub, and the website with everyone's dashboard. The pages' styles, script and fonts are in `web/` and end up inside the binary. How to put it on a server is under [Deploy](#deploy).
 
 ## Build and test
 
@@ -45,6 +45,38 @@ The secret and the key belong only on the server, in files only its user can rea
 | `COORDBOT_GITHUB_KEY_FILE` | the downloaded `.pem` file |
 
 To try it on a VM, add `COORDBOT_DEV=1`, set `COORDBOT_URL=http://127.0.0.1:8787`, and forward the port from your own computer: `ssh -N -L 8787:127.0.0.1:8787 user@vm`.
+
+## Deploy
+
+For a Debian 13 server with `cloudflared` from [Cloudflare's packages](https://pkg.cloudflare.com/) and a login that may use `sudo`. From your own computer, with everything committed:
+
+```bash
+server/deploy/deploy.sh user@build-vm server
+```
+
+It checks and builds on the VM, copies the program over, saves the database, switches versions and waits for an answer. If none comes, it goes back to the version and data from before. The last three versions stay in `/opt/coordbot/releases`.
+
+The first time, three secrets are missing. Create a tunnel in the Cloudflare dashboard whose public hostname points to `http://127.0.0.1:8787`, copy the App's `.pem` file to the server, then run this there yourself:
+
+```bash
+sudo coordbot-secrets
+```
+
+| What | Where on the server |
+| --- | --- |
+| Settings and secrets | `/etc/coordbot` |
+| Database, and a copy per day for a week | `/var/lib/coordbot`, `/var/lib/coordbot/backups` |
+| Messages | `journalctl -u coordbot` (also `coordbot-tunnel`, `coordbot-backup`) |
+
+The copies are on the same disk: they help against mistakes, not against losing the server. To go back to one:
+
+```bash
+sudo systemctl stop coordbot
+sudo -u coordbot sh -c 'cd /var/lib/coordbot && rm -f coordbot.db-wal coordbot.db-shm && cp backups/<copy>.db coordbot.db'
+sudo systemctl start coordbot
+```
+
+The server takes no new projects once the database reaches 1 GB, so everything stays under 10 GB.
 
 ## Connect a PC
 

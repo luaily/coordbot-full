@@ -13,9 +13,9 @@ from pathlib import Path
 
 from . import __version__, ui
 
-REMOTE_INIT = "https://raw.githubusercontent.com/luaily/ClaudeCoordbot/main/coordbot/__init__.py"
-INSTALL_SPEC = "git+https://github.com/luaily/ClaudeCoordbot"
-USER_AGENT = "coordbot (https://github.com/luaily/ClaudeCoordbot)"
+REMOTE_INIT = "https://raw.githubusercontent.com/luaily/coordbot-full/main/coordbot/__init__.py"
+INSTALL_SPEC = "git+https://github.com/luaily/coordbot-full"
+USER_AGENT = "coordbot (https://github.com/luaily/coordbot-full)"
 _VERSION_RE = re.compile(r"""(?m)^__version__\s*=\s*["']([^"']+)["']""")
 
 

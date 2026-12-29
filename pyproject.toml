@@ -17,7 +17,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/luaily/ClaudeCoordbot"
+Homepage = "https://github.com/luaily/coordbot-full"
 
 [project.scripts]
 coordbot = "coordbot.cli:main"

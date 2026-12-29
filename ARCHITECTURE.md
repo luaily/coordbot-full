@@ -119,7 +119,7 @@ Both projects are AGPL-3.0-or-later. Whoever runs a changed version for others m
 2. **Client:** a server transport behind the interface `discord_client.py` provides today. Two PCs can lock and message each other. Read receipts, GitHub commits and task threads exist only on Discord so far.
 3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
 4. **Dashboard** and public page.
-5. **Deploy:** systemd service, Cloudflare Tunnel, backups and limits.
+5. **Deploy** (files done, in `server/deploy`; waits for the tunnel and the App's keys): systemd service, Cloudflare Tunnel, backups and limits.
 6. **Discord:** account link and pings.
 7. **Setup:** jumpstart becomes sign in, approve this PC, pick a folder.
 
@@ -127,7 +127,7 @@ Do not invite outside users before step 3 is finished and reviewed.
 
 ## To fix in the copied code
 
-- `coordbot update`, the install links and the `.mcp.json` entry still point at `luaily/ClaudeCoordbot`. Running `coordbot update` from this project would install minimal. Change them before anyone installs full.
+- `coordbot update`, the install links and the `.mcp.json` entry point at `luaily/coordbot-full`, so they work for everyone once the repository is public. Until then, install needs a GitHub login that can read it.
 - Both projects install a command named `coordbot` and use `~/.coordbot/`. Decide whether they can be installed side by side.
 
 ## Needed from the owner

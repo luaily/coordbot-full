@@ -6,7 +6,7 @@ set -euo pipefail
 
 host="${1:?usage: server/check-on-vm.sh user@host}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dir="coordbot-build" # in the VM user's home folder
+dir="${COORDBOT_BUILD_DIR:-coordbot-build}" # in the VM user's home folder
 
 ssh "$host" "mkdir -p $dir/server/target"
 rsync -a --delete --exclude target "$root/server" "$root/shared" "$host:$dir/"

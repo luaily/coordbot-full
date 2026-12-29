@@ -1,0 +1,47 @@
+[Unit]
+Description=coordbot server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=coordbot
+Group=coordbot
+EnvironmentFile=/etc/coordbot/server.env
+Environment=COORDBOT_DB=/var/lib/coordbot/coordbot.db
+ExecStart=/opt/coordbot/current/coordbot-server serve
+Restart=always
+RestartSec=3
+StateDirectory=coordbot coordbot/backups
+StateDirectoryMode=0700
+UMask=0077
+MemoryHigh=250M
+MemoryMax=350M
+TasksMax=128
+LimitNOFILE=16384
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

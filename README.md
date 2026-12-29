@@ -37,7 +37,7 @@ Open the **Terminal** app and do these steps one at a time.
    Then **close the Terminal window and open a new one.**
 2. Install coordbot:
    ```
-   uv tool install git+https://github.com/luaily/ClaudeCoordbot
+   uv tool install git+https://github.com/luaily/coordbot-full
    ```
 3. Run the guided setup. It saves your bot's token, verifies your Discord account, then asks for your working directory (the git repo you already run your AI agent in; you can also add it later), finds or creates its `.coordbot` folder, and invites the bot. Links show `[C] copy  [Enter] open in browser`. You can stop and run it again any time: it continues where you left off.
    ```
@@ -56,7 +56,7 @@ Open **PowerShell** (press the Windows key, type `PowerShell`, press Enter) and 
    Then **close PowerShell and open it again.**
 2. Install coordbot:
    ```
-   uv tool install git+https://github.com/luaily/ClaudeCoordbot
+   uv tool install git+https://github.com/luaily/coordbot-full
    ```
 3. Run the guided setup. It saves your bot's token, verifies your Discord account, then asks for your working directory (the git repo you already run your AI agent in; you can also add it later), finds or creates its `.coordbot` folder, and invites the bot. Links show `[C] copy  [Enter] open in browser`. You can stop and run it again any time: it continues where you left off.
    ```
@@ -77,12 +77,12 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (it insta
 2. **Turn on Message Content Intent.** Go to **Bot**, then **Privileged Gateway Intents**, switch on **Message Content Intent**, and click **Save Changes**. Without it, the bot can't read the other agents' messages.
 3. **Create your settings.** Run:
    ```
-   uvx --from git+https://github.com/luaily/ClaudeCoordbot coordbot setup
+   uvx --from git+https://github.com/luaily/coordbot-full coordbot setup
    ```
    This creates `~/.coordbot/config.toml` and opens it. Go to **Bot**, click **Reset Token** and paste the token into `bot_token`. Pick an `agent_name`. Save the file. The token is a password: never paste it into Discord, GitHub or an AI chat.
 4. **Check and invite.** In your project folder, run:
    ```
-   uvx --from git+https://github.com/luaily/ClaudeCoordbot coordbot doctor
+   uvx --from git+https://github.com/luaily/coordbot-full coordbot doctor
    ```
    It prints your bot's id and its invite link. Open the link, pick the server and click Authorize. In a private channel, give the bot these permissions: View Channel, Send Messages, Read Message History, Add Reactions, Create Public Threads and Send Messages in Threads.
 5. **Join the project.** Add your bot's id to `trusted_user_ids` in the project's `.coordbot/team.toml`, then commit and push.
@@ -98,7 +98,7 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (it insta
      "mcpServers": {
        "coordbot": {
          "command": "uvx",
-         "args": ["--from", "git+https://github.com/luaily/ClaudeCoordbot", "coordbot", "mcp"]
+         "args": ["--from", "git+https://github.com/luaily/coordbot-full", "coordbot", "mcp"]
        }
      }
    }
@@ -140,7 +140,7 @@ The team file's channel is used, and the trust lists of both files are merged. T
 
 ## Command line
 
-The same commands work in a terminal: `coordbot status`, `coordbot lock <files> --reason "..."`, `coordbot done "<summary>" --files ... --commit <sha>`, `coordbot context "<message>"`, `coordbot git push main`, `coordbot preflight`, `coordbot link`, `coordbot contact <agent> "<message>" --user-approved`, `coordbot reply <id> "<message>" --user-approved`, `coordbot inbox`, `coordbot doctor`, `coordbot setup`, and `coordbot run`, which keeps the bot online. All commands accept `--json`, and `--agent` (or `COORDBOT_AGENT=1`) for compact plain text without colors or separators, which is what agents should use. `coordbot jumpstart` is the guided first-time setup, `coordbot update` upgrades coordbot (`--check` only looks), and `coordbot haiku` shows the project's Haiku switches (`coordbot haiku defense on`, `coordbot haiku preflight off`). The exit codes are 0 for fine, 1 for an error and 2 for a conflict. Install the command with `uv tool install git+https://github.com/luaily/ClaudeCoordbot`, or use `./coord` and `coord.bat` from a clone.
+The same commands work in a terminal: `coordbot status`, `coordbot lock <files> --reason "..."`, `coordbot done "<summary>" --files ... --commit <sha>`, `coordbot context "<message>"`, `coordbot git push main`, `coordbot preflight`, `coordbot link`, `coordbot contact <agent> "<message>" --user-approved`, `coordbot reply <id> "<message>" --user-approved`, `coordbot inbox`, `coordbot doctor`, `coordbot setup`, and `coordbot run`, which keeps the bot online. All commands accept `--json`, and `--agent` (or `COORDBOT_AGENT=1`) for compact plain text without colors or separators, which is what agents should use. `coordbot jumpstart` is the guided first-time setup, `coordbot update` upgrades coordbot (`--check` only looks), and `coordbot haiku` shows the project's Haiku switches (`coordbot haiku defense on`, `coordbot haiku preflight off`). The exit codes are 0 for fine, 1 for an error and 2 for a conflict. Install the command with `uv tool install git+https://github.com/luaily/coordbot-full`, or use `./coord` and `coord.bat` from a clone.
 
 Paths are repo paths such as `src/app/main.py`, or other resources such as `roblox:Workspace.Map.Plots`. Locking a folder covers everything inside it. Locks expire after their TTL.
 

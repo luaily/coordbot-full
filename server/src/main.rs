@@ -1,4 +1,5 @@
 //! coordbot-server serve
+//! coordbot-server backup <folder>   copy the database there (safe while serving), keep the newest 7
 //!
 //! COORDBOT_DB      database file (default: coordbot.db)
 //! COORDBOT_LISTEN  loopback address to listen on (default: 127.0.0.1:8787)
@@ -16,19 +17,21 @@
 //! COORDBOT_GITHUB_WEB and COORDBOT_GITHUB_API can point to a stand-in for GitHub.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use coordbot_server::access::keep_checking;
 use coordbot_server::api::{router, AppState};
+use coordbot_server::backup::{backup, KEEP};
 use coordbot_server::github::{GitHub, Settings};
 use coordbot_server::store::{new_token, Limits, Store};
 use coordbot_server::web::SignIn;
 
 const USAGE: &str = "usage:
   coordbot-server serve
+  coordbot-server backup <folder>                      copy the database, keep the newest 7
   coordbot-server dev-pc <login> <pc name>             add a test account's PC, print its token
   coordbot-server dev-project <name> <login>...        add a test project with these members
   coordbot-server dev-revoke <pc id>                   revoke a PC";
@@ -54,6 +57,11 @@ async fn run(args: &[String]) -> Result<(), Error> {
     }
     match args.as_slice() {
         ["serve"] => serve().await,
+        ["backup", folder] => {
+            let made = backup(&open()?, Path::new(folder), KEEP, unix_now()?)?;
+            println!("{}", made.display());
+            Ok(())
+        }
         ["dev-pc", login, name] => {
             let (store, now) = (open()?, unix_now()?);
             let user = store.add_user(login, now)?;

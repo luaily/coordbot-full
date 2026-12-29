@@ -33,7 +33,7 @@ LEGACY_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.toml"
 DEFAULT_CONFIG_PATH = HOME_CONFIG
 TEAM_DIR = ".coordbot"
 TEAM_FILE = "team.toml"
-DEFAULT_INSTALL = "https://github.com/luaily/ClaudeCoordbot"
+DEFAULT_INSTALL = "https://github.com/luaily/coordbot-full"
 DEFAULT_OAUTH_PORT = 53682
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,40}$")
 

@@ -66,7 +66,7 @@ impl Default for Limits {
         Limits {
             history_bytes_per_project: 5 * 1024 * 1024,
             locks_per_project: 5000,
-            database_bytes: 8 * 1024 * 1024 * 1024,
+            database_bytes: 1024 * 1024 * 1024, // with a week of backups: 8 GB
         }
     }
 }
