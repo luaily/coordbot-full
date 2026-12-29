@@ -256,14 +256,14 @@ async def cmd_lock(ctx: Ctx, args: argparse.Namespace) -> int:
     if ctx.server is not None:
         in_the_way = await ctx.server.lock(files, args.reason, ttl)
         if in_the_way:
-            return _blocked(ctx, in_the_way, "BLOCKED: someone else holds these. Do not touch them; run `coord wait` or "
+            return _blocked(ctx, in_the_way, "BLOCKED: someone else holds these. Do not touch them; run `coordbot wait` or "
                                              "do something else.")
         ctx.emit({"ok": True, "locked": files, "ttl": ttl},
                  f"Locked {len(files)} file{'s' if len(files) != 1 else ''} for {ttl} min.")
         return OK
     found = ctx.others_conflicts(files)
     if found:
-        return _blocked(ctx, found, "BLOCKED: someone else holds these. Do not touch them; run `coord wait` or do something else.")
+        return _blocked(ctx, found, "BLOCKED: someone else holds these. Do not touch them; run `coordbot wait` or do something else.")
     posted = await ctx.post("lock", files=files, text=args.reason, ttl=ttl)
     await asyncio.sleep(args.race_wait)
     await ctx.sync()

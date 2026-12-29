@@ -1,6 +1,6 @@
 # coordbot-server
 
-The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, and sign-in with GitHub. **Don't expose it to the internet yet:** sign-in still has to be tried with a real GitHub App, and deployment (build step 5) isn't done.
+The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages, live lobbies, and sign-in with GitHub. **Don't expose it to the internet yet:** deployment (build step 5) isn't done.
 
 ## Build and test
 
@@ -27,7 +27,7 @@ Open <https://github.com/settings/apps/new> with the account that will own it.
 | Repository permissions | **Metadata: Read-only**. Nothing else |
 | Where can this GitHub App be installed? | **Any account**, or teammates may be unable to sign in. `COORDBOT_REPO_OWNERS` decides whose repositories the server takes |
 
-After creating it: note the **Client ID**, press **Generate a new client secret**, and under *Private keys* press **Generate a private key** (it downloads a `.pem` file). Then use **Install App** to add it to the repositories that should use coordbot.
+After creating it: note the **Client ID**, press **Generate a new client secret**, and under *Private keys* press **Generate a private key** (it downloads a `.pem` file). Then use **Install App** to add it to the repositories that should use coordbot. Signing in doesn't do that: until it's installed, `coordbot connect` can't set up the project.
 
 The secret and the key belong only on the server, in files only its user can read (`chmod 600`). Never commit them or paste them into a chat.
 

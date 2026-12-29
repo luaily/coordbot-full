@@ -1,6 +1,6 @@
 # coordbot full: architecture
 
-Status: build steps 1 to 3 are written: the server (`server/`) handles locks, messages, live lobbies, GitHub sign-in and repository access, and the Python client can use it instead of Discord. Sign-in is tested against a stand-in for GitHub, not yet with a real GitHub App. Projects without a `server` in their team file still use Discord.
+Status: build steps 1 to 3 are written: the server (`server/`) handles locks, messages, live lobbies, GitHub sign-in and repository access, and the Python client can use it instead of Discord. Sign-in, joining, locks and the hourly check were also tried with the real GitHub App by one person; losing access and a second person are only tested against a stand-in for GitHub. Projects without a `server` in their team file still use Discord.
 
 ## Two projects
 
@@ -123,5 +123,5 @@ Do not invite outside users before step 3 is finished and reviewed.
 
 ## Needed from the owner
 
-- The domain name, and access to its Cloudflare account to create the tunnel.
+- Access to the Cloudflare account of `luaily.art`, to create the tunnel. The address will be `https://coordbot.luaily.art`.
 - A GitHub App and a Discord application, both registered by the owner.
