@@ -345,5 +345,6 @@ input::placeholder{color:#777}
  .docs .pages{position:static;max-height:none;overflow:visible;padding:0;margin:0}
  .docs .versions small{display:inline}
  .docs .wide{display:none}
+ .docs .code pre{padding:3.25rem 1rem 1rem}
  .docs .pages details{display:block;margin:1rem 0 1.5rem}
 }
