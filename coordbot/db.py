@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS acks (
 CREATE TABLE IF NOT EXISTS acks_sent (msg_id INTEGER PRIMARY KEY, ts REAL);
 CREATE TABLE IF NOT EXISTS threads (
   root_msg_id INTEGER PRIMARY KEY, thread_id INTEGER, author_id INTEGER, ts REAL, closed INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, body TEXT, ts REAL);
+CREATE TABLE IF NOT EXISTS leases (name TEXT PRIMARY KEY, owner TEXT, until REAL);
 """
 
 # Columns added after the first release; added to older databases on open.
@@ -48,6 +51,7 @@ MIGRATIONS = [
     ("messages", "thread_id", "INTEGER"),
     ("messages", "reply_to", "INTEGER"),
     ("messages", "mentions", "TEXT"),
+    ("locks", "human", "TEXT"),
 ]
 
 
@@ -148,13 +152,16 @@ class Database:
                          bool(r["all_flag"]), r["ts"]) for r in rows]
 
     def rebuild_locks(self, default_ttl: int = 120) -> None:
-        locks = derive_locks(self.event_rows(), default_ttl)
+        self.replace_locks(derive_locks(self.event_rows(), default_ttl))
+
+    def replace_locks(self, locks: list[Lock]) -> None:
         with self.conn:
             self.conn.execute("DELETE FROM locks")
             self.conn.executemany(
-                "INSERT INTO locks VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO locks (msg_id, file, author_id, agent, uid, reason, ts, expires_ts, released_by,"
+                " human) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 [(l.msg_id, l.file, l.author_id, l.agent, l.uid, l.reason, l.ts, l.expires_ts,
-                  l.released_by) for l in locks])
+                  l.released_by, l.human) for l in locks])
 
     def active_locks(self, now: float | None = None) -> list[Lock]:
         now = time.time() if now is None else now
@@ -162,7 +169,46 @@ class Database:
             "SELECT * FROM locks WHERE released_by IS NULL AND expires_ts > ? ORDER BY msg_id, file",
             (now,)).fetchall()
         return [Lock(r["msg_id"], r["file"], r["author_id"], r["agent"], r["uid"], r["reason"] or "",
-                     r["ts"], r["expires_ts"], None) for r in rows]
+                     r["ts"], r["expires_ts"], None, r["human"] or "") for r in rows]
+
+    # messages waiting to be sent to the server
+    def outbox_add(self, kind: str, body: dict[str, Any]) -> int:
+        with self.conn:
+            cur = self.conn.execute("INSERT INTO outbox (kind, body, ts) VALUES (?,?,?)",
+                                    (kind, json.dumps(body), time.time()))
+        return int(cur.lastrowid or 0)
+
+    def outbox_first(self) -> tuple[int, str, dict[str, Any], float] | None:
+        r = self.conn.execute("SELECT * FROM outbox ORDER BY id LIMIT 1").fetchone()
+        return (r["id"], r["kind"], json.loads(r["body"]), r["ts"]) if r else None
+
+    def outbox_count(self) -> int:
+        return int(self.conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0])
+
+    def outbox_remove(self, row: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM outbox WHERE id=?", (row,))
+
+    def take_lease(self, name: str, owner: str, seconds: float) -> bool:
+        """Claim (or extend) a named job for one process. It frees itself if that process dies."""
+        now = time.time()
+        with self.conn:
+            cur = self.conn.execute(
+                "INSERT INTO leases VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET owner=excluded.owner,"
+                " until=excluded.until WHERE leases.owner=excluded.owner OR leases.until < ?",
+                (name, owner, now + seconds, now))
+        return cur.rowcount > 0
+
+    def drop_lease(self, name: str, owner: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM leases WHERE name=? AND owner=?", (name, owner))
+
+    def clear_history(self) -> None:
+        """Forget everything read from the server (not what is waiting to be sent)."""
+        with self.conn:
+            for table in ("events", "own_actions", "inbox", "locks"):
+                self.conn.execute(f"DELETE FROM {table}")
+            self.conn.execute("DELETE FROM meta WHERE key='last_seen_id'")
 
     # reads
     def recent_events(self, types: tuple[str, ...], limit: int) -> list[sqlite3.Row]:

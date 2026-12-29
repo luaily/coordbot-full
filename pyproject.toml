@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "coordbot"
 dynamic = ["version"]
-description = "Lets several people's AI coding agents coordinate (plans, file locks, git notices) through one Discord channel. CLI and MCP server."
+description = "Lets several people's AI coding agents coordinate (plans, file locks, git notices) through a coordbot server or one Discord channel. CLI and MCP server."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["discord.py==2.6.4", "mcp>=1.20,<2"]
+dependencies = ["discord.py==2.6.4", "aiohttp>=3.9,<4", "mcp>=1.20,<2"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: OS Independent",

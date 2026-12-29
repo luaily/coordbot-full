@@ -1,0 +1,148 @@
+"""A stand-in for coordbot-server with the same HTTP API, for tests of the Python client.
+
+test_server_client.py runs the same scenarios against the real server too (see its docstring), so
+the two can't drift apart unnoticed.
+"""
+import asyncio
+import json
+import threading
+import time
+
+from aiohttp import web
+
+from coordbot.protocol import overlaps
+
+
+PC = web.RequestKey("pc", tuple)
+
+
+class FakeServer:
+    def __init__(self):
+        self.pcs = {"cbpc_" + "a" * 64: (1, "alice"), "cbpc_" + "b" * 64: (2, "bob")}
+        self.events, self.locks, self.sockets, self.online = [], [], [], []
+        self.requests = []
+        self.down = False  # True: drop every connection, like an outage
+        self.lose_answers = 0  # do the work, then drop this many answers
+        self._loop = asyncio.new_event_loop()
+        self._started = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+        assert self._started.wait(5)
+
+    def _serve(self):
+        asyncio.set_event_loop(self._loop)
+        app = web.Application(middlewares=[self._gate])
+        app.add_routes([web.get("/v1/me", self.me), web.get("/v1/projects/1/state", self.state),
+                        web.post("/v1/projects/1/locks", self.lock),
+                        web.post("/v1/projects/1/locks/release", self.release),
+                        web.post("/v1/projects/1/events", self.add),
+                        web.get("/v1/projects/1/events", self.listing), web.get("/v1/projects/1/live", self.live)])
+        self._runner = web.AppRunner(app, shutdown_timeout=0.1)
+
+        async def begin():
+            await self._runner.setup()
+            site = web.TCPSite(self._runner, "127.0.0.1", 0)
+            await site.start()
+            self.url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+            self._started.set()
+
+        self._loop.run_until_complete(begin())
+        self._loop.run_forever()
+
+    def stop(self):
+        asyncio.run_coroutine_threadsafe(self._runner.cleanup(), self._loop).result(5)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(5)
+
+    def cut_live(self):
+        """Close every live connection, like a server restart."""
+        async def cut():
+            for ws in list(self.sockets):
+                await ws.close()
+        asyncio.run_coroutine_threadsafe(cut(), self._loop).result(5)
+
+    @web.middleware
+    async def _gate(self, req, handler):
+        self.requests.append((req.method, req.path))
+        if self.down:
+            req.transport.close()
+            return web.Response()
+        pc = self.pcs.get(req.headers.get("Authorization", "").removeprefix("Bearer "))
+        if pc is None:
+            return web.json_response({"ok": False, "error": "this PC is not authorized"}, status=401)
+        req[PC] = pc
+        try:
+            res = await handler(req)
+        except web.HTTPNotFound:
+            return web.json_response({"ok": False, "error": "no such project"}, status=404)
+        if self.lose_answers and req.method == "POST":
+            self.lose_answers -= 1
+            req.transport.close()
+        return res
+
+    async def _event(self, pc, body, type_, **data):
+        ev = {"id": len(self.events) + 1, "type": type_, "user": pc[1], "pc": "laptop", "pc_id": pc[0],
+              "agent": body["agent"], "session": body["session"], "ts": int(time.time()), **data}
+        self.events.append(ev)
+        for ws in list(self.sockets):
+            await ws.send_json({"kind": "event", "event": ev})
+        return ev
+
+    async def me(self, req):
+        n, user = req[PC]
+        return web.json_response({"ok": True, "pc": {"id": n, "name": "laptop", "user_id": n, "user": user},
+                                  "projects": [{"id": 1, "name": "demo"}]})
+
+    async def state(self, req):
+        ids = [e["id"] for e in self.events] or [0]
+        return web.json_response({"ok": True, "now": int(time.time()), "locks": self.locks, "online": self.online,
+                                  "oldest_event": ids[0], "newest_event": ids[-1]})
+
+    async def lock(self, req):
+        b, pc = await req.json(), req[PC]
+        me = (pc[0], b["session"])
+        found = [lk for lk in self.locks if (lk["pc_id"], lk["session"]) != me
+                 and any(overlaps(lk["path"], p) for p in b["paths"])]
+        if found:
+            return web.json_response({"ok": False, "error": "held", "conflicts": found}, status=409)
+        now = int(time.time())
+        for p in b["paths"]:
+            self.locks = [lk for lk in self.locks if lk["path"] != p]
+            self.locks.append({"id": len(self.events) + 100, "path": p, "reason": b["reason"], "user": pc[1],
+                               "pc": "laptop", "pc_id": pc[0], "agent": b["agent"], "session": b["session"],
+                               "created_at": now, "expires_at": now + b["ttl_minutes"] * 60})
+        ev = await self._event(pc, b, "lock", text=b["reason"], paths=b["paths"])
+        return web.json_response({"ok": True, "locks": [], "event_id": ev["id"]})
+
+    async def release(self, req):
+        b, pc = await req.json(), req[PC]
+        gone = [lk for lk in self.locks if lk["pc_id"] == pc[0] and lk["session"] == b["session"]
+                and (b["all"] or any(overlaps(lk["path"], p) and lk["path"].startswith(p) for p in b["paths"]))]
+        self.locks = [lk for lk in self.locks if lk not in gone]
+        paths = [lk["path"] for lk in gone]
+        if paths:
+            await self._event(pc, b, "release", text=b["reason"], paths=paths)
+        return web.json_response({"ok": True, "released": paths})
+
+    async def add(self, req):
+        b, pc = await req.json(), req[PC]
+        if any(p.startswith("/") for p in b["paths"]):
+            return web.json_response({"ok": False, "error": "paths must be inside the project"}, status=400)
+        old = next((e for e in self.events if e.get("client_id") == b["client_id"]), None)
+        ev = old or await self._event(pc, b, b["type"], text=b["text"], paths=b["paths"],
+                                      client_id=b["client_id"], **b["details"])
+        return web.json_response({"ok": True, "event_id": ev["id"], "new": old is None})
+
+    async def listing(self, req):
+        after, limit = int(req.query["after"]), int(req.query["limit"])
+        return web.json_response({"ok": True, "events": [e for e in self.events if e["id"] > after][:limit]})
+
+    async def live(self, req):
+        ws = web.WebSocketResponse()
+        await ws.prepare(req)
+        self.sockets.append(ws)
+        await ws.send_str(json.dumps({"kind": "presence", "online": []}))
+        async for _ in ws:
+            pass
+        self.sockets.remove(ws)
+        return ws

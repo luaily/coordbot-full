@@ -32,6 +32,7 @@ class Lock:
     ts: float
     expires_ts: float
     released_by: int | None = None
+    human: str = ""  # who runs the agent, when the server told us
 
     def active(self, now: float) -> bool:
         return self.released_by is None and self.expires_ts > now

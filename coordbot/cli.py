@@ -18,11 +18,16 @@ from .discord_client import DiscordProblem, RestSession, run_gateway
 from .gitcheck import preflight
 from .ingest import ingest, ingest_many
 from .locks import Lock, conflicts, lost_race
+from .problems import ConnectionProblem
 from .protocol import CONTACT_KINDS, CONTEXT_KINDS, DECISIONS, GIT_ACTIONS, MAX_PATH_LEN, build_messages, normalize_path
+from .server_client import ServerProblem, ServerSession, run_server
 
 OK, ERR, CONFLICT = 0, 1, 2
 POSTING = {"plan", "lock", "done", "release", "context", "git", "contact", "reply"}
 LOCAL_ONLY = {"preflight"}  # commands that work without Discord
+# With a server: these can wait in the queue during an outage; these can't be answered from saved data.
+QUEUEABLE = POSTING - {"lock"}
+NEEDS_SERVER = {"lock", "check", "wait", "sync"}
 APPROVAL_NEEDED = ("Your user must approve this message first. Show them exactly what will be sent and to whom; "
                    "only if they say yes, run again with --user-approved.")
 
@@ -36,7 +41,7 @@ HAIKU_PREFLIGHT_RULE = ("After coord_git_preflight and before a git push or merg
                         "if one is configured, otherwise it reads for obvious problems) and for possible merge "
                         "problems (textual conflicts, and semantic clashes with incoming changes, such as a "
                         "renamed function that is still called). Show its findings to your user before you "
-                        "push. Post nothing to Discord unless your user asks.")
+                        "push. Post nothing to other agents unless your user asks.")
 
 
 class UsageProblem(Exception):
@@ -74,12 +79,13 @@ def clean_files(files: list[str] | None) -> list[str]:
 
 def lock_dict(lk: Lock) -> dict[str, Any]:
     return {"file": lk.file, "agent": lk.agent, "author_id": lk.author_id, "reason": lk.reason,
-            "since": int(lk.ts), "expires": int(lk.expires_ts), "message_id": lk.msg_id}
+            "since": int(lk.ts), "expires": int(lk.expires_ts), "message_id": lk.msg_id, **({"human": lk.human} if lk.human else {})}
 
 
 def lock_line(lk: Lock, now: float) -> str:
     why = f' "{lk.reason}"' if lk.reason else ""
-    return (f"{lk.file} - {ui.value(lk.agent)}{why} - since {ago(lk.ts, now)}, "
+    who = f" (run by {lk.human})" if lk.human else ""
+    return (f"{lk.file} - {ui.value(lk.agent)}{who}{why} - since {ago(lk.ts, now)}, "
             f"expires {until(lk.expires_ts, now)}")
 
 
@@ -101,12 +107,17 @@ class Ctx:
                  capture: bool = False) -> None:
         self.cfg, self.db, self.session, self.own_id, self.as_json = cfg, db, session, own_id, as_json
         self.capture = capture
+        self.server: ServerSession | None = session if isinstance(session, ServerSession) else None
+        self.queued = False  # something we posted is waiting for the server to come back
         self.result: dict[str, Any] = {}
         self.text = ""
         db.set_meta("last_local_activity", str(time.time()))  # keeps a running `coordbot run` online
 
     async def sync(self) -> None:
         if self.session is None:
+            return
+        if self.server is not None:
+            await self.server.sync()
             return
         recs = await self.session.fetch(self.db.last_seen_id())
         # Threads opened on lock/plan messages carry context and defenses: read new replies too.
@@ -145,6 +156,12 @@ class Ctx:
 
     async def post(self, type_: str, *, reply_to: int | None = None, thread_id: int | None = None,
                    mention_ids: list[int] | None = None, **kw: Any) -> list[dict[str, Any]]:
+        if self.server is not None:
+            details = {k: kw.get(k) for k in ("kind", "action", "branch", "commit", "to", "decision")}
+            post = await self.server.post_event(type_, kw.get("text") or "", list(kw.get("files") or []),
+                                                reply_to=reply_to, **details)
+            self.queued = self.queued or post["queued"]
+            return [post]
         if self.session is None:
             raise DiscordProblem("Cannot post right now: not connected to Discord.")
         posted: list[dict[str, Any]] = []
@@ -184,6 +201,10 @@ class Ctx:
         self.db.set_meta("task_thread", "")
 
     def emit(self, data: dict[str, Any], text: str) -> None:
+        if self.queued:
+            data = {**data, "queued": True}
+            text += "\n" + ui.warn("The server can't be reached: this is saved on this PC and is sent when it's back. "
+                                   "Tell your user.")
         if self.capture:
             self.result, self.text = data, text
             return
@@ -216,6 +237,8 @@ def _blocked(ctx: Ctx, found: list[Lock], title: str) -> int:
         m = ctx.cfg.member_by_bot(l.author_id)
         if m and m.agent not in [o["agent"] for o in owners]:
             owners.append({"agent": m.agent, "human": m.name, "user_id": m.user_id})
+        elif l.human and l.agent not in [o["agent"] for o in owners]:
+            owners.append({"agent": l.agent, "human": l.human})
     lines = [ui.style(title, "bold", "red"), *("  " + lock_line(l, now) for l in found)]
     if owners:
         lines.append("Held by: " + ", ".join(f"{ui.value(o['agent'])} (run by {o['human'] or o['user_id']})"
@@ -230,6 +253,14 @@ async def cmd_lock(ctx: Ctx, args: argparse.Namespace) -> int:
     ttl = args.ttl or ctx.cfg.default_lock_ttl_minutes
     if not 1 <= ttl <= 10080:
         raise UsageProblem("--ttl must be between 1 and 10080 minutes")
+    if ctx.server is not None:
+        in_the_way = await ctx.server.lock(files, args.reason, ttl)
+        if in_the_way:
+            return _blocked(ctx, in_the_way, "BLOCKED: someone else holds these. Do not touch them; run `coord wait` or "
+                                             "do something else.")
+        ctx.emit({"ok": True, "locked": files, "ttl": ttl},
+                 f"Locked {len(files)} file{'s' if len(files) != 1 else ''} for {ttl} min.")
+        return OK
     found = ctx.others_conflicts(files)
     if found:
         return _blocked(ctx, found, "BLOCKED: someone else holds these. Do not touch them; run `coord wait` or do something else.")
@@ -282,8 +313,24 @@ async def _release_as_replies(ctx: Ctx, kind: str, files: list[str], all_: bool,
     return posted
 
 
+async def _release_on_server(ctx: Ctx, server: ServerSession, files: list[str], all_: bool, reason: str,
+                             every_session: bool = False) -> tuple[list[str] | None, str]:
+    released = await server.release(files, all_, every_session, reason)
+    if released is None:
+        ctx.queued = True
+        return None, "Your locks stay until the release is sent."
+    return released, f"Released: {', '.join(released)}." if released else "You held no locks there."
+
+
 async def cmd_done(ctx: Ctx, args: argparse.Namespace) -> int:
     files = clean_files(args.files)
+    if ctx.server is not None:
+        posted = await ctx.post("done", files=files, text=args.summary, commit=args.commit)
+        released, note = [], "No locks released (name the files, or use --all)."
+        if files or args.all:
+            released, note = await _release_on_server(ctx, ctx.server, files, args.all, f"done: {args.summary}"[:200])
+        ctx.emit({"ok": True, "posted": posted, "released": released}, f"Done posted. {note}")
+        return OK
     posted = await _release_as_replies(ctx, "done", files, args.all, args.summary, args.commit)
     if args.all or not any(lk.author_id == ctx.own_id for lk in ctx.db.active_locks()):
         await ctx.close_task_thread()
@@ -295,6 +342,11 @@ async def cmd_release(ctx: Ctx, args: argparse.Namespace) -> int:
     files = clean_files(args.files)
     if not files and not args.all:
         raise UsageProblem("Say which files to release, or use --all.")
+    if ctx.server is not None:
+        released, note = await _release_on_server(ctx, ctx.server, files, args.all, args.reason or "",
+                                                  getattr(args, "every_session", False))
+        ctx.emit({"ok": True, "released": released}, note)
+        return OK
     posted = await _release_as_replies(ctx, "release", files, args.all, args.reason or "")
     if args.all:
         await ctx.close_task_thread()
@@ -330,6 +382,8 @@ def _contact_target(ctx: Ctx, to: str) -> tuple[str, list[int], str]:
     """(agent name, user ids to ping, display) for an agent name or "all"."""
     if to.strip().lower() == "all":
         return "all", [], "everyone"
+    if ctx.server is not None:
+        return to.strip(), [], f"agent {to.strip()}"
     m = ctx.cfg.member_by_agent(to)
     if m is None:
         return to.strip(), [], f"agent {to.strip()} (its human isn't linked, so nobody is pinged)"
@@ -410,6 +464,8 @@ async def cmd_link(ctx: Ctx, args: argparse.Namespace) -> int:
     from .oauth import LinkProblem, link_user, redirect_uri, setup_hint, upsert_member
 
     team = ctx.cfg.team
+    if ctx.server is not None:
+        raise UsageProblem("Not needed: this project uses a coordbot server, which knows whose PC this is.")
     if team is None:
         raise UsageProblem("No .coordbot/team.toml here: run this inside the project folder.")
     client = getattr(ctx.session, "client", None)
@@ -505,11 +561,21 @@ async def cmd_status(ctx: Ctx, args: argparse.Namespace) -> int:
         data["your_posts"] = []
         post_rows = []
         for r in own:
-            who, text = ctx.acks_line([r["msg_id"]])
+            who, text = ctx.acks_line([r["msg_id"]]) if ctx.server is None else ([], "")
             data["your_posts"].append({"type": r["type"], "summary": r["summary"], "ts": int(r["ts"]),
                                        "message_id": r["msg_id"], "seen_by": who})
-            post_rows.append(f"  [{r['type']}] {ago(r['ts'], now)}: {r['summary'][:80]} ({text})")
-        parts.append(ui.section("Your posts (✅ = another agent's bot received it)", post_rows))
+            post_rows.append(f"  [{r['type']}] {ago(r['ts'], now)}: {r['summary'][:80]}" + (f" ({text})" if text else ""))
+        parts.append(ui.section("Your posts" if ctx.server is not None else
+                                "Your posts (✅ = another agent's bot received it)", post_rows))
+    if ctx.server is not None:
+        people = {(p["agent"], p["user"], p["pc"]) for p in ctx.server.present}
+        data["online"] = [{"agent": a, "human": u, "pc": pc} for a, u, pc in sorted(people)]
+        parts.append(ui.section("Online", [f"  {ui.value(a)} (run by {u}, on {pc})" for a, u, pc in sorted(people)],
+                                "nobody"))
+        waiting = ctx.db.outbox_count()
+        if waiting:
+            data["waiting_to_send"] = waiting
+            parts.append(ui.warn(f"{waiting} message{'s' if waiting != 1 else ''} waiting for the server."))
     notes = data["setup"]
     if notes:
         parts.append(ui.section("Setup", [ui.warn(n) for n in notes]))
@@ -523,6 +589,8 @@ def setup_notes(cfg: Config, own_id: int) -> list[str]:
     team = cfg.team
     if team is None:
         return notes
+    if team.server:
+        return haiku_notes(team)
     if own_id and own_id not in team.trusted_user_ids:
         notes.append(f"your bot id {own_id} is not in {team.path.name}'s trusted_user_ids: teammates ignore "
                      f"your posts until it is added there and committed.")
@@ -546,16 +614,24 @@ async def cmd_commits(ctx: Ctx, args: argparse.Namespace) -> int:
 async def cmd_wait(ctx: Ctx, args: argparse.Namespace) -> int:
     files = clean_files(args.files)
     deadline = time.time() + args.timeout
+    fresh = True  # never call a file free from saved data
     while True:
         found = ctx.others_conflicts(files)
-        if not found:
+        if not found and fresh:
             ctx.emit({"ok": True, "free": True}, "Free.")
             return OK
+        if time.time() >= deadline and not fresh:
+            raise UsageProblem("TIMEOUT: the server can't be reached, so these files may still be locked.")
         if time.time() >= deadline:
             return _blocked(ctx, found, "TIMEOUT: still locked by someone else:")
         await asyncio.sleep(args.interval)
-        await ctx.sync()
-        ctx.db.rebuild_locks(ctx.cfg.default_lock_ttl_minutes)
+        try:
+            await ctx.sync()
+            fresh = True
+        except ServerProblem as exc:
+            if not exc.unreachable:
+                raise
+            fresh = False
 
 
 async def cmd_log(ctx: Ctx, args: argparse.Namespace) -> int:
@@ -589,7 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--config", type=Path, help="personal config (default: ~/.coordbot/config.toml)")
     common.add_argument("--project", type=Path, help="project folder with .coordbot/team.toml (default: here)")
 
-    p = argparse.ArgumentParser(prog="coordbot", description="Coordinate AI coding agents through one Discord channel.")
+    p = argparse.ArgumentParser(prog="coordbot", description="Coordinate AI coding agents through a coordbot server or one Discord channel.")
     p.add_argument("--version", action="version", version=f"coordbot {__version__}")
     p.add_argument("--agent", action="store_true",
                    help="compact plain text for AI agents: no color, no separators (or set COORDBOT_AGENT=1)")
@@ -600,6 +676,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("jumpstart", "guided setup: bot, token, Discord account, working directory and .coordbot, invite (interactive)")
     add("setup", "create your personal config (~/.coordbot/config.toml) and open it")
+    s = add("connect", "connect this PC to a coordbot server (asks for its token)")
+    s.add_argument("url", nargs="?", help="https address (default: the one in this project's team.toml)")
+    s.add_argument("--agent-name", help="your agent's name (default: the one in your settings)")
     s = add("update", "update coordbot to the latest version")
     s.add_argument("--check", action="store_true", help="only report whether a newer version exists")
     s.add_argument("--force", action="store_true", help="reinstall even if you are up to date")
@@ -631,6 +710,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("files", nargs="*", metavar="FILE")
     s.add_argument("--all", action="store_true", help="release ALL of your locks")
     s.add_argument("--reason", default="")
+    s.add_argument("--every-session", action="store_true",
+                   help="with a server: also release locks of your other sessions and PCs")
     add("status", "show active locks, recent plans/done and latest commits")
     s = add("commits", "show recent GitHub commits")
     s.add_argument("-n", type=int, default=10)
@@ -687,10 +768,14 @@ async def _execute(cfg: Config, db: Database, args: argparse.Namespace, session:
                    ) -> tuple[int, Ctx]:
     owned = session is None
     own_id = int(getattr(session, "own_id", 0) or 0)
-    warn = (lambda m: None) if capture else (lambda m: ui.say(ui.warn(m)))
+    warnings: list[str] = []
+    warn = warnings.append if capture else (lambda m: ui.say(ui.warn(m)))
     needs_discord = args.command in POSTING or args.command == "sync"
     try:
-        if args.command in LOCAL_ONLY:
+        if cfg.server is not None:
+            session = session or ServerSession(cfg, db)  # connects on its first request
+            own_id = session.own_id
+        elif args.command in LOCAL_ONLY:
             session = None if owned else session
             own_id = own_id or int(db.get_meta("own_id") or 0)
         elif owned:
@@ -709,13 +794,25 @@ async def _execute(cfg: Config, db: Database, args: argparse.Namespace, session:
                 own_id = int(cached)
         ctx = Ctx(cfg, db, session, own_id, bool(getattr(args, "json", False)), capture=capture)
         try:
-            await ctx.sync()
+            if ctx.server is None or args.command not in LOCAL_ONLY:
+                await ctx.sync()
+        except ServerProblem as exc:
+            if args.command in NEEDS_SERVER and exc.unreachable:
+                raise ServerProblem(f"{exc} Locks can't be taken or checked until it is back: don't edit shared "
+                                    "files, and tell your user.", unreachable=True) from None
+            if args.command in NEEDS_SERVER | QUEUEABLE and not exc.unreachable:
+                raise
+            if args.command not in QUEUEABLE:
+                warn(f"{exc} Showing saved data.")
         except DiscordProblem as exc:
             if needs_discord:
                 raise
             warn(f"{exc} Showing saved data.")
             ctx.session = None
         code = await HANDLERS[args.command](ctx, args)
+        if warnings:
+            ctx.result["warning"] = " ".join(warnings)
+            ctx.text = "\n".join([*warnings, ctx.text])
         if args.command != "inbox":
             new = db.inbox(only_undelivered=True)
             if new:
@@ -798,6 +895,10 @@ def main(argv: list[str] | None = None) -> int:
         from .update import run_update
 
         return run_update(check=args.check, force=args.force, as_json=as_json)
+    if args.command == "connect":
+        from .connect import run_connect
+
+        return run_connect(args.url, args.config, args.project, args.agent_name)
     if args.command == "haiku":
         return haiku_command(args, as_json)
     if args.command == "doctor":
@@ -824,7 +925,7 @@ def main(argv: list[str] | None = None) -> int:
         return fail(f"Could not open the database at {cfg.db_path}: {exc}", as_json)
     try:
         if args.command == "run":
-            run_gateway(cfg, db)
+            (run_server if cfg.server else run_gateway)(cfg, db)
             return OK
         code = asyncio.run(execute(cfg, db, args))[0]
         if args.command not in LOCAL_ONLY:
@@ -834,7 +935,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
     except UsageProblem as exc:
         return fail(str(exc), as_json)
-    except DiscordProblem as exc:
+    except ConnectionProblem as exc:
         return fail(str(exc), as_json)
     except KeyboardInterrupt:
         print("Stopped.")

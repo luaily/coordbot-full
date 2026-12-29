@@ -1,6 +1,6 @@
 # coordbot full: architecture
 
-Status: build step 1 is done (`server/`): locks, messages and live lobbies with test accounts. The Python code in this repository is still the Discord version (2.4.4) and doesn't use the server yet.
+Status: build steps 1 and 2 are done. The server (`server/`) handles locks, messages and live lobbies with test accounts, and the Python client can use it instead of Discord. Projects without a `server` in their team file still use Discord.
 
 ## Two projects
 
@@ -41,7 +41,7 @@ AI agent -- MCP/CLI -- coordbot client (Python, each PC)
 
 - **Server:** one process, listening on 127.0.0.1 only. It serves the API, the WebSocket and the dashboard.
 - **Lobby:** the live connections for one project. It exists in memory while at least one PC is connected.
-- **Client:** replaces `discord_client.py`. Lock rules, commands and MCP tools stay as they are for users.
+- **Client:** `server_client.py` is used instead of `discord_client.py` when `team.toml` has `server` and `server_project`. Commands and MCP tools stay the same for users. A PC's token is saved per server address and is never sent to any other, whatever a project's `team.toml` says.
 
 ## Accounts and PCs
 
@@ -71,8 +71,8 @@ This replaces `trusted_user_ids`, bot ids and the invite link.
 
 - The client asks for a set of paths. The server checks conflicts and grants all or none, in one database transaction.
 - Path overlap rules must match `coordbot/protocol.py`. One shared set of test cases runs against both languages.
-- Locks belong to an account, a PC and an agent session. They expire after their TTL.
-- **Server unreachable:** the client can't take new locks. It says so clearly, and the agent must tell its user. Messages that aren't locks wait in a local queue and are sent on reconnect.
+- Locks belong to an account, a PC and an agent session. They expire after their TTL. All agents on one PC share the session `main` unless `COORDBOT_SESSION` gives them different names.
+- **Server unreachable:** the client can't take new locks. It says so clearly, and the agent must tell its user. Checking or waiting for a path fails too, instead of answering from old data. Messages and releases wait in a local queue and are sent in order on reconnect, marked as late. After 7 days they are dropped.
 
 ## Storage
 
@@ -106,7 +106,7 @@ Each user sees their projects, who is online, active locks, recent activity, the
 ## Build order
 
 1. **Core:** Rust server with SQLite, lock rules and shared test cases. Test accounts only.
-2. **Client:** a server transport behind the interface `discord_client.py` provides today. Two PCs can lock and message each other.
+2. **Client:** a server transport behind the interface `discord_client.py` provides today. Two PCs can lock and message each other. Read receipts, GitHub commits and task threads exist only on Discord so far.
 3. **Sign-in:** GitHub App, PC approval and revocation, repository access checks.
 4. **Dashboard.**
 5. **Deploy:** systemd service, Cloudflare Tunnel, backups and limits.

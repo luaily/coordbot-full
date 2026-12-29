@@ -8,16 +8,23 @@ Two layers:
     Found automatically by walking up from the working directory, so a project
     only needs a .coordbot/ folder to plug every teammate's agent into one channel.
 The team file's channel wins; trust lists are merged.
+
+A project can use a coordbot server instead of Discord: its team file then has `server` and
+`server_project`. This PC's token for each server is in ~/.coordbot/servers.toml, written by
+`coordbot connect`. A token is only ever used for the server it was saved for, whatever a
+project's team file says.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 PLACEHOLDER_TOKEN = "PASTE_YOUR_BOT_TOKEN_HERE"
 HOME_DIR = Path.home() / ".coordbot"
@@ -54,6 +61,8 @@ class Config:
     away_minutes: int = 5  # Discord "idle" (moon) after this long with no activity (0 = never)
     autostart: bool = True  # CLI commands start a background bot when none is online
 
+    server: "ServerLogin | None" = None  # set: this project uses a coordbot server, not Discord
+
     @property
     def members(self) -> tuple["Member", ...]:
         return self.team.members if self.team else ()
@@ -67,6 +76,17 @@ class Config:
 
     def member_humans(self) -> frozenset[int]:
         return frozenset(m.user_id for m in self.members)
+
+
+@dataclass(frozen=True)
+class ServerLogin:
+    """How this PC reaches one project on a coordbot server."""
+
+    url: str
+    project: int
+    pc_id: int
+    token: str = field(repr=False)
+    session: str = "main"  # agents with different COORDBOT_SESSION values hold separate locks
 
 
 @dataclass(frozen=True)
@@ -94,6 +114,8 @@ class Team:
     members: tuple[Member, ...] = ()
     haiku_defense: bool | None = None  # None = not set in the file (behaves as off, but warns)
     haiku_preflight: bool | None = None
+    server: str = ""
+    server_project: int = 0
 
     @property
     def root(self) -> Path:
@@ -144,7 +166,20 @@ def _read_toml(path: Path, what: str) -> dict[str, Any]:
 
 def parse_team(data: dict[str, Any], path: Path) -> Team:
     errors: list[str] = []
+    server, server_project = "", 0
+    if "server" in data or "server_project" in data:
+        try:
+            server = server_url(data.get("server"))
+        except ConfigError as exc:
+            errors.append(str(exc))
+        number = data.get("server_project")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            errors.append("server_project must be the project's number on the server")
+        else:
+            server_project = number
     channel_id = _as_id(data.get("channel_id"))
+    if channel_id is None and (server or "server" in data):
+        channel_id = 0  # not used
     if channel_id is None:
         errors.append("channel_id must be the coordination channel's id number")
         channel_id = 0
@@ -177,7 +212,69 @@ def parse_team(data: dict[str, Any], path: Path) -> Team:
     if errors:
         raise ConfigError(f"Problems in the team file {path}:\n" + "\n".join(f"  - {e}" for e in errors))
     return Team(path, project.strip(), channel_id, users, hooks, required, install, ttl, members,
-                haiku["haiku_defense"], haiku["haiku_preflight"])
+                haiku["haiku_defense"], haiku["haiku_preflight"], server, server_project)
+
+
+def server_url(raw: Any) -> str:
+    """A server's address in one fixed form. Tokens go there, so it must be https (or this computer)."""
+    text = raw.strip().rstrip("/") if isinstance(raw, str) else ""
+    try:
+        u = urlsplit(text)
+        host, port = u.hostname or "", u.port
+    except ValueError:
+        host, port, u = "", None, urlsplit("")
+    local = u.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")
+    if not host or not (u.scheme == "https" or local) or u.username or u.path or u.query or u.fragment:
+        raise ConfigError("server must be an https:// address without a path, like \"https://coordbot.example.com\"")
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{u.scheme}://{host}" + (f":{port}" if port else "")
+
+
+def servers_path(config_path: Path) -> Path:
+    return config_path.parent / "servers.toml"
+
+
+def load_servers(config_path: Path) -> dict[str, dict[str, Any]]:
+    """This PC's saved logins, by server address."""
+    path = servers_path(config_path)
+    if not path.is_file():
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    entries = _read_toml(path, "Server login file").get("server", [])
+    for s in entries if isinstance(entries, list) else []:
+        if isinstance(s, dict) and isinstance(s.get("token"), str) and isinstance(s.get("pc_id"), int):
+            out[server_url(s.get("url"))] = s
+    return out
+
+
+def save_server(config_path: Path, url: str, token: str, pc_id: int) -> Path:
+    """Add or replace the login for one server. The file is readable only by you."""
+    servers = load_servers(config_path)
+    servers[url] = {"token": token, "pc_id": pc_id}
+    text = "# This PC's coordbot server logins, written by `coordbot connect`. Secret: never share or commit.\n"
+    for u, s in sorted(servers.items()):
+        text += f"\n[[server]]\nurl = {json.dumps(u)}\ntoken = {json.dumps(s['token'])}\npc_id = {s['pc_id']}\n"
+    path = servers_path(config_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+    return path
+
+
+def _server_login(team: Team, config_path: Path, errors: list[str]) -> ServerLogin | None:
+    saved = load_servers(config_path).get(team.server)
+    if saved is None:
+        errors.append(f"this PC isn't connected to {team.server} yet: run `coordbot connect`")
+        return None
+    session = os.environ.get("COORDBOT_SESSION", "").strip() or "main"
+    if not _NAME_RE.match(session):
+        errors.append("COORDBOT_SESSION may only use letters, digits, - _ . (max 40 characters)")
+        return None
+    return ServerLogin(team.server, team.server_project, saved["pc_id"], saved["token"], session)
 
 
 def _members(data: dict[str, Any], errors: list[str]) -> tuple[Member, ...]:
@@ -256,6 +353,7 @@ def _status_list(data: dict[str, Any], errors: list[str]) -> tuple[str, ...]:
 def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = None) -> Config:
     errors: list[str] = []
     data = dict(data)
+    server: ServerLogin | None = None
     if team is not None:
         # The project's shared settings: its channel wins, trust lists are merged.
         data["channel_id"] = team.channel_id
@@ -268,11 +366,19 @@ def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = No
                 data[key] = [*own, *sorted(ids)]
         if team.default_lock_ttl_minutes and "default_lock_ttl_minutes" not in data:
             data["default_lock_ttl_minutes"] = team.default_lock_ttl_minutes
-        if "db_path" not in data:
+        if team.server:  # always its own file: ids from Discord and from a server must never mix
+            server = _server_login(team, config_path, errors)
+            host = re.sub(r"[^A-Za-z0-9.]+", "-", team.server.split("://", 1)[1])
+            tail = f"-{server.session}" if server and server.session != "main" else ""
+            data["db_path"] = str(config_path.parent / f"{team.project}-{host}-{team.server_project}{tail}.db")
+        elif "db_path" not in data:
             data["db_path"] = str(HOME_DIR / f"{team.project}-{team.channel_id}.db")
+    on_server = team is not None and bool(team.server)
 
     token = data.get("bot_token")
-    if not isinstance(token, str) or not token.strip():
+    if on_server:
+        token = ""  # Discord isn't used
+    elif not isinstance(token, str) or not token.strip():
         errors.append("bot_token is missing: paste your bot's token between the quotes (see README step 5)")
         token = ""
     elif token.strip() == PLACEHOLDER_TOKEN:
@@ -281,7 +387,9 @@ def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = No
 
     channel_raw = data.get("channel_id")
     channel_id = _as_id(channel_raw)
-    if channel_raw is None or channel_raw == 0:
+    if on_server:
+        channel_id = 0
+    elif channel_raw is None or channel_raw == 0:
         errors.append("channel_id is missing: copy the channel's id from Discord (see README step 6), "
                       "or work inside a project that has a .coordbot/team.toml")
         channel_id = 0
@@ -347,15 +455,19 @@ def parse_config(data: dict[str, Any], config_path: Path, team: Team | None = No
             f"Problems in {config_path}:\n" + "\n".join(f"  - {e}" for e in errors)
         )
     return Config(token, channel_id, agent, users, hooks, db_path, ttl, config_path, statuses, minutes,
-                  idle, team, port, secret.strip(), away, autostart)
+                  idle, team, port, secret.strip(), away, autostart, server)
 
 
 def load_config(path: Path | None = None, project: Path | None = None) -> Config:
     path = (path or default_config_path()).expanduser()
+    team = load_team(project)
+    if not path.is_file() and team is not None and team.server:
+        raise ConfigError(f"This PC isn't connected to {team.server} yet. Ask your user to run `coordbot connect` "
+                          "in a terminal, inside the project folder.")
     if not path.is_file():
         raise ConfigError(
             f"Could not find your personal coordbot settings at {path}.\n"
             "  Run `coordbot setup` (or the setup script for your computer) first."
         )
     data = _read_toml(path, "Config")
-    return parse_config(data, path, load_team(project))
+    return parse_config(data, path, team)

@@ -24,12 +24,13 @@ from . import ui
 from .config import Config
 from .db import Database
 from .ingest import ingest, ingest_many
+from .problems import ConnectionProblem
 from .status import pick_status
 
 logging.getLogger("discord").setLevel(logging.WARNING)
 
 
-class DiscordProblem(Exception):
+class DiscordProblem(ConnectionProblem):
     """A Discord failure with a human-readable explanation."""
 
 
@@ -316,6 +317,8 @@ class GatewaySession(_ChannelOps):
     @property
     def online(self) -> bool:
         return self.ready.is_set() and not self.client.is_closed()
+
+    running = online  # discord.py reconnects by itself
 
     def touch(self) -> None:
         """Activity (a post, a read, an acknowledgement, a message): restart the idle timer."""

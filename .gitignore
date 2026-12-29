@@ -1,4 +1,5 @@
 config.toml
+servers.toml
 *.db
 *.db-wal
 *.db-shm

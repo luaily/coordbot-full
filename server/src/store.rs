@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   pc_id INTEGER NOT NULL REFERENCES pcs(id) ON DELETE CASCADE,
-  agent TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL,
+  agent TEXT NOT NULL, session TEXT NOT NULL, type TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL,
   client_id TEXT, ts INTEGER NOT NULL,
   UNIQUE (pc_id, project_id, client_id));
 CREATE INDEX IF NOT EXISTS events_by_project ON events (project_id, id);
@@ -129,7 +129,9 @@ pub struct Event {
     pub kind: String,
     pub user: String,
     pub pc: String,
+    pub pc_id: i64,
     pub agent: String,
+    pub session: String,
     pub ts: i64,
     #[serde(flatten)]
     pub body: Map<String, Value>,
@@ -406,18 +408,21 @@ impl Store {
     }
 }
 
-const EVENT_SELECT: &str = "SELECT e.id, e.type, u.login, p.name, e.agent, e.ts, e.body
+const EVENT_SELECT: &str =
+    "SELECT e.id, e.type, u.login, p.name, p.id, e.agent, e.session, e.ts, e.body
   FROM events e JOIN pcs p ON p.id = e.pc_id JOIN users u ON u.id = p.user_id";
 
 fn event_row(r: &Row<'_>) -> rusqlite::Result<Event> {
-    let body: String = r.get(6)?;
+    let body: String = r.get(8)?;
     Ok(Event {
         id: r.get(0)?,
         kind: r.get(1)?,
         user: r.get(2)?,
         pc: r.get(3)?,
-        agent: r.get(4)?,
-        ts: r.get(5)?,
+        pc_id: r.get(4)?,
+        agent: r.get(5)?,
+        session: r.get(6)?,
+        ts: r.get(7)?,
         body: serde_json::from_str(&body).unwrap_or_default(),
     })
 }
@@ -458,9 +463,19 @@ fn insert_event(
     let text = Value::Object(body.clone()).to_string();
     let bytes = text.len() as i64 + ROW_OVERHEAD;
     tx.execute(
-        "INSERT INTO events (project_id, pc_id, agent, type, body, bytes, client_id, ts)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![project, who.pc.id, who.agent, kind, text, bytes, client_id, now],
+        "INSERT INTO events (project_id, pc_id, agent, session, type, body, bytes, client_id, ts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            project,
+            who.pc.id,
+            who.agent,
+            who.session,
+            kind,
+            text,
+            bytes,
+            client_id,
+            now
+        ],
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
@@ -472,7 +487,9 @@ fn insert_event(
         kind: kind.to_string(),
         user: who.pc.user.clone(),
         pc: who.pc.name.clone(),
+        pc_id: who.pc.id,
         agent: who.agent.to_string(),
+        session: who.session.to_string(),
         ts: now,
         body,
     })

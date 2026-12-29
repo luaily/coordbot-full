@@ -90,11 +90,14 @@ async def doctor_report(config_path: Path | None = None, project: Path | None = 
         lines.append(Line("No .coordbot/team.toml found in this project (or its parents): this project doesn't "
                           "use coordbot, or you are in the wrong folder.", "warn"))
     else:
-        lines.append(Line(f"Team file: {team.path} (project {team.project}, channel {team.channel_id}, "
+        where = f"project {team.server_project} on {team.server}" if team.server else f"channel {team.channel_id}"
+        lines.append(Line(f"Team file: {team.path} (project {team.project}, {where}, "
                           f"required={str(team.required).lower()}).", "ok"))
         lines += [Line(f"Haiku reviews: defense {_onoff(team.haiku_defense)}, preflight "
                        f"{_onoff(team.haiku_preflight)}.", "info")]
         lines += [Line(n, "warn") for n in haiku_notes(team)]
+    if not path.is_file() and team is not None and team.server:
+        return False, lines + [Line(f"No personal settings at {path}. Run `coordbot connect` in a terminal.", "err")]
     if not path.is_file():
         install = team.install if team else "https://github.com/luaily/ClaudeCoordbot"
         return False, lines + [Line(f"No personal settings at {path}. Run `coordbot jumpstart` (or "
@@ -105,6 +108,19 @@ async def doctor_report(config_path: Path | None = None, project: Path | None = 
     except ConfigError as exc:
         return False, lines + [Line(str(exc), "err")]
     lines.append(Line(f"Personal settings: {path} (agent {cfg.agent_name}, idle_minutes {cfg.idle_minutes}).", "ok"))
+    if cfg.server is not None:
+        from .server_client import ServerApi, ServerProblem
+
+        api = ServerApi(cfg.server.url, cfg.server.token)
+        try:
+            await api.call("GET", f"/v1/projects/{cfg.server.project}/state")
+            lines.append(Line("Server: connected, and this PC can use the project.", "ok"))
+        except ServerProblem as exc:
+            ready = False
+            lines.append(Line(f"Server: {exc}", "err"))
+        finally:
+            await api.close()
+        return ready, lines
     if own_id is None:
         session = RestSession(cfg)
         try:

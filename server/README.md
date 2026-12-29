@@ -1,6 +1,6 @@
 # coordbot-server
 
-Step 1 of [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages and live lobbies, with test accounts only. **Don't expose it to the internet yet:** there is no sign-in and no rate limiting.
+The server from [ARCHITECTURE.md](../ARCHITECTURE.md): locks, messages and live lobbies, with test accounts only. **Don't expose it to the internet yet:** there is no sign-in and no rate limiting.
 
 ## Build and test
 
@@ -20,6 +20,26 @@ coordbot-server dev-pc alice laptop       # prints the PC's token once
 coordbot-server dev-project demo alice
 coordbot-server serve                     # 127.0.0.1:8787
 ```
+
+## Connect a PC
+
+On each PC, inside a project folder:
+
+```bash
+coordbot connect https://your-server      # asks for the PC's token
+```
+
+Then name the server in the project's `.coordbot/team.toml` and commit it:
+
+```toml
+project = "demo"
+server = "https://your-server"
+server_project = 1                        # printed by dev-project
+```
+
+Plain `http://` is accepted only for this computer (127.0.0.1). For a server on a test VM, forward its port: `ssh -N -L 8787:127.0.0.1:8787 user@vm`.
+
+`tests/test_server_client.py` can run its scenarios against a real server; its first lines say how.
 
 ## API
 
